@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <script>
 (function(){
-  var BUILT='2026.12.08.21'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
+  var BUILT='2026.12.08.23'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
   function vc(a,b){a=String(a||'').split(/\D+/).map(Number);b=String(b||'').split(/\D+/).map(Number);for(var i=0;i<Math.max(a.length,b.length);i++){var x=a[i]||0,y=b[i]||0;if(x!==y)return x<y?-1:1;}return 0;}
   if(window.__LIVE__) return;
   if(window.indexedDB){window.__STORAGE_SHELL__=BUILT;return;}
@@ -15011,10 +15011,6 @@ body.play [data-act='v2edit'].retired-repair {
   overflow: hidden;
   background: linear-gradient(120deg, #101727, #282039);
 }
-.fxm-thumb.is-new {
-  background: linear-gradient(120deg, #341422, #541f32);
-  box-shadow: inset 0 0 0 1px rgba(255, 118, 148, 0.32);
-}
 .fxm-thumb img {
   width: 100%;
   height: 100%;
@@ -28838,6 +28834,13 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
   function rgb32(r, g, b, a = 255) {
     return (((a & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
   }
+  function hexFrom32(c) {
+    const r = (c & 255).toString(16).padStart(2, '0');
+    const g = ((c >>> 8) & 255).toString(16).padStart(2, '0');
+    const b = ((c >>> 16) & 255).toString(16).padStart(2, '0');
+    return '#' + r + g + b;
+  }
+  const isMobileVfx = () => lite() || !!root.matchMedia?.('(pointer: coarse)')?.matches;
   function hex32(c) {
     if (typeof c === 'number') return c >>> 0;
     if (!c) return 0;
@@ -29431,6 +29434,12 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
       if (!c || k <= 0.004 || r <= 0) return;
       const tx = this.toX(cx, cy);
       const ty = this.toY(cx, cy);
+      const kk = k * this.fade * this.lightK;
+      if (kk <= 0.004) return;
+      if (this.gpuGlows) {
+        this.gpuGlows.push({ x: tx, y: ty, r: r * this.sc, c, k: kk });
+        return;
+      }
       const x0 = Math.max(0, Math.floor(tx - r));
       const x1 = Math.min(this.w - 1, Math.ceil(tx + r));
       const y0 = Math.max(0, Math.floor(ty - r));
@@ -29441,8 +29450,6 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
       const cr = c & 255;
       const cg = (c >>> 8) & 255;
       const cb = (c >>> 16) & 255;
-      const kk = k * this.fade * this.lightK;
-      if (kk <= 0.004) return;
       this.mark(x0, y0, x1, y1);
       const L = this.L;
       const W = this.w;
@@ -30339,6 +30346,10 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     entry.pfx.frame = createFrame(pw, ph);
     entry.pfx.img = makeImageData(offCtx, pw, ph);
     entry.pfx.prevDirty = null;
+    entry.pfx.hasCur = false;
+    entry.pfx.lastRender = 0;
+    if (entry.pfx.gpuGlows) entry.pfx.gpuGlows.length = 0;
+    else entry.pfx.gpuGlows = [];
     return entry.pfx;
   }
 
@@ -30443,6 +30454,7 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     }
     if (!ctx) return null;
     canvas.className = 'v6-fx-canvas';
+    canvas.style.imageRendering = 'pixelated';
     canvas.setAttribute('aria-hidden', 'true');
     mount.append(canvas);
     host.dataset.fxCanvas = '1';
@@ -30451,16 +30463,39 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
       canvas,
       ctx,
       parts: [],
-      pfx: { tasks: [], px: 2, pw: 0, ph: 0, off: null, offCtx: null, frame: null, img: null },
+      pfx: {
+        tasks: [],
+        px: 2,
+        pw: 0,
+        ph: 0,
+        off: null,
+        offCtx: null,
+        frame: null,
+        img: null,
+        gpuGlows: [],
+        hasCur: false,
+        lastRender: 0
+      },
       w: 0,
       h: 0,
-      ratio: 1
+      ratio: 1,
+      dirtySize: true
     };
+    if (typeof root.ResizeObserver === 'function') {
+      try {
+        const ro = new root.ResizeObserver(() => {
+          entry.dirtySize = true;
+        });
+        ro.observe(host);
+        entry.ro = ro;
+      } catch {}
+    }
     layers.set(host, entry);
     return entry;
   }
   const attach = host => !!layer(host);
   function fit(entry) {
+    entry.dirtySize = false;
     const w = entry.host.clientWidth || 0,
       h = entry.host.clientHeight || 0,
       ratio = Math.min(lite() ? 1.5 : 2, root.devicePixelRatio || 1);
@@ -30510,7 +30545,12 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
   function spawnPfx(host, taskFactory, keep = false) {
     const entry = layer(host);
     if (!entry) return null;
-    fit(entry);
+    if (!entry.w || entry.dirtySize) fit(entry);
+    const maxTasks = isMobileVfx() ? 10 : 28;
+    if (!keep && entry.pfx.tasks.length >= maxTasks) {
+      const idx = entry.pfx.tasks.findIndex(t => !t.keep);
+      if (idx >= 0) entry.pfx.tasks.splice(idx, 1);
+    }
     const maxBudget = budget();
     let room = Math.max(0, maxBudget - count());
     if (!keep && room < 24 && entry.pfx.tasks.length) {
@@ -30573,7 +30613,7 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
         live.delete(entry);
         continue;
       }
-      fit(entry);
+      if (!entry.w || entry.dirtySize) fit(entry);
       const g = entry.ctx;
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
@@ -30607,55 +30647,77 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
             t.drawVectorBack(g, t.age, entry.w || 390, entry.h || 600);
             g.restore();
           }
-          clearFrame(pfxState.frame);
-          const painter = new Painter(pfxState.frame);
-          const lightK = entry.pfx.tasks.length > 4 ? 0.7 : 1;
-          for (const t of entry.pfx.tasks) {
-            const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
-            if (tf <= 0.004) continue;
-            painter.reset();
-            painter.fade = tf;
-            painter.lightK = lightK * (t.lightScale ?? 1);
-            t.drawBack?.(painter, t.age, pfxState.px);
+          const throttleMs = isMobileVfx() ? 30 : 0;
+          const skipCpu = throttleMs > 0 && pfxState.hasCur && now - pfxState.lastRender < throttleMs;
+          if (!skipCpu) {
+            pfxState.lastRender = now;
+            pfxState.gpuGlows.length = 0;
+            clearFrame(pfxState.frame);
+            const painter = new Painter(pfxState.frame);
+            painter.gpuGlows = pfxState.gpuGlows;
+            const lightK = entry.pfx.tasks.length > 4 ? 0.7 : 1;
+            for (const t of entry.pfx.tasks) {
+              const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
+              if (tf <= 0.004) continue;
+              painter.reset();
+              painter.fade = tf;
+              painter.lightK = lightK * (t.lightScale ?? 1);
+              t.drawBack?.(painter, t.age, pfxState.px);
+            }
+            for (const t of entry.pfx.tasks) {
+              const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
+              if (tf <= 0.004) continue;
+              painter.reset();
+              painter.fade = tf;
+              painter.lightK = lightK * (t.lightScale ?? 1);
+              t.draw?.(painter, t.age, pfxState.px);
+            }
+            const curF = pfxState.frame;
+            const prev = pfxState.prevDirty;
+            const hasCur = curF.x0 <= curF.x1 && curF.y0 <= curF.y1;
+            const hasPrev = prev && prev.x0 <= prev.x1 && prev.y0 <= prev.y1;
+            pfxState.hasCur = hasCur;
+            if (hasCur || hasPrev) {
+              const dirty = {
+                x0: hasCur && hasPrev ? Math.min(curF.x0, prev.x0) : hasCur ? curF.x0 : prev.x0,
+                y0: hasCur && hasPrev ? Math.min(curF.y0, prev.y0) : hasCur ? curF.y0 : prev.y0,
+                x1: hasCur && hasPrev ? Math.max(curF.x1, prev.x1) : hasCur ? curF.x1 : prev.x1,
+                y1: hasCur && hasPrev ? Math.max(curF.y1, prev.y1) : hasCur ? curF.y1 : prev.y1
+              };
+              composite(curF, pfxState.img.data, 1, dirty);
+              pfxState.offCtx?.putImageData?.(
+                pfxState.img,
+                0,
+                0,
+                dirty.x0,
+                dirty.y0,
+                dirty.x1 - dirty.x0 + 1,
+                dirty.y1 - dirty.y0 + 1
+              );
+              pfxState.prevDirty = hasCur ? { x0: curF.x0, y0: curF.y0, x1: curF.x1, y1: curF.y1 } : null;
+            }
           }
-          for (const t of entry.pfx.tasks) {
-            const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
-            if (tf <= 0.004) continue;
-            painter.reset();
-            painter.fade = tf;
-            painter.lightK = lightK * (t.lightScale ?? 1);
-            t.draw?.(painter, t.age, pfxState.px);
-          }
-          const curF = pfxState.frame;
-          const prev = pfxState.prevDirty;
-          const hasCur = curF.x0 <= curF.x1 && curF.y0 <= curF.y1;
-          const hasPrev = prev && prev.x0 <= prev.x1 && prev.y0 <= prev.y1;
-          if (hasCur || hasPrev) {
-            const dirty = {
-              x0: hasCur && hasPrev ? Math.min(curF.x0, prev.x0) : hasCur ? curF.x0 : prev.x0,
-              y0: hasCur && hasPrev ? Math.min(curF.y0, prev.y0) : hasCur ? curF.y0 : prev.y0,
-              x1: hasCur && hasPrev ? Math.max(curF.x1, prev.x1) : hasCur ? curF.x1 : prev.x1,
-              y1: hasCur && hasPrev ? Math.max(curF.y1, prev.y1) : hasCur ? curF.y1 : prev.y1
-            };
-            composite(curF, pfxState.img.data, 1, dirty);
-            pfxState.offCtx?.putImageData?.(
-              pfxState.img,
-              0,
-              0,
-              dirty.x0,
-              dirty.y0,
-              dirty.x1 - dirty.x0 + 1,
-              dirty.y1 - dirty.y0 + 1
-            );
-            pfxState.prevDirty = hasCur ? { x0: curF.x0, y0: curF.y0, x1: curF.x1, y1: curF.y1 } : null;
-          }
-          if (hasCur) {
+          if (pfxState.hasCur) {
             g.globalAlpha = 1;
             g.globalCompositeOperation = 'source-over';
             const prevSmooth = g.imageSmoothingEnabled;
-            g.imageSmoothingEnabled = true;
+            g.imageSmoothingEnabled = false;
             g.drawImage(pfxState.off, 0, 0, entry.w || pfxState.pw * pfxState.px, entry.h || pfxState.ph * pfxState.px);
             g.imageSmoothingEnabled = prevSmooth;
+          }
+          if (pfxState.gpuGlows.length) {
+            const pxScale = pfxState.px || 2;
+            g.globalCompositeOperation = 'lighter';
+            for (let i = 0; i < pfxState.gpuGlows.length; i++) {
+              const gl = pfxState.gpuGlows[i];
+              const sp = sprite('glow', hexFrom32(gl.c), 64);
+              if (!sp) continue;
+              const rad = gl.r * pxScale;
+              g.globalAlpha = clamp(gl.k * 0.72, 0, 1);
+              g.drawImage(sp, gl.x * pxScale - rad, gl.y * pxScale - rad, rad * 2, rad * 2);
+            }
+            g.globalAlpha = 1;
+            g.globalCompositeOperation = 'source-over';
           }
           for (const t of entry.pfx.tasks) {
             if (!t.drawVector) continue;
@@ -30665,7 +30727,7 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
             t.drawVector(g, t.age, entry.w || 390, entry.h || 600);
             g.restore();
           }
-        } else if (pfxState.prevDirty) {
+        } else if (pfxState.prevDirty || pfxState.hasCur || pfxState.gpuGlows.length) {
           resetPfxSurface(pfxState);
         }
       }
@@ -30835,6 +30897,9 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     if (pfxState.img?.data) pfxState.img.data.fill(0);
     if (pfxState.offCtx && pfxState.off) pfxState.offCtx.clearRect(0, 0, pfxState.off.width, pfxState.off.height);
     pfxState.prevDirty = null;
+    pfxState.hasCur = false;
+    pfxState.lastRender = 0;
+    if (pfxState.gpuGlows) pfxState.gpuGlows.length = 0;
   }
   function clear() {
     for (const entry of live) {
@@ -48928,11 +48993,10 @@ function fxmColorBar() {
 function fxmCard(layer, name) {
   const current = fxmCurrent(layer),
     snap = FXM_SNAPS.get(fxmSnapKey(layer, name)),
-    isNew = !!GGMVisuals.NEW_LOOKS?.[layer]?.includes(name),
     icon = name === '없음' ? '∅' : '✦',
     display = layer === 'body' && name === '물탄' ? '워터볼' : name,
     text = layer === 'body' && name === '없음' ? '근접 / 즉발<br>(투사체 없음)' : esc(display);
-  return `<button type="button" class="fxm-card" data-fxm-act="pick" data-name="${esc(name)}" aria-pressed="${name === current}" title="${esc(display)}"><span class="fxm-thumb${isNew ? ' is-new' : ''}">${snap ? `<img src="${snap}" alt="">` : `<i class="fxm-thumb-icon" aria-hidden="true">${icon}</i>`}<i class="fxm-on">적용중</i></span><b>${text}</b></button>`;
+  return `<button type="button" class="fxm-card" data-fxm-act="pick" data-name="${esc(name)}" aria-pressed="${name === current}" title="${esc(display)}"><span class="fxm-thumb">${snap ? `<img src="${snap}" alt="">` : `<i class="fxm-thumb-icon" aria-hidden="true">${icon}</i>`}<i class="fxm-on">적용중</i></span><b>${text}</b></button>`;
 }
 function fxmFeelForm() {
   const feel = FXM.draft.look.feel || {};

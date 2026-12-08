@@ -1,17 +1,17 @@
 {
-  "build": "2026.12.08.23",
+  "build": "2026.12.08.24",
   "notes": [
     "스킬 이펙트 및 알고리즘 개선",
     "버그수정"
   ],
   "notice": null,
   "html": "www/index.html",
-  "sha256": "8a6034f69ebe53b1b12ded18e3c789ba6758e9e5fbd3773bb3572cc0a9b922b7",
+  "sha256": "7ba07b8de33522a2a05f7fb0efe0f534b3115fcd47210e5fc2836ac638f72179",
   "apk": {
     "url": "https://github.com/jjhk0803/gacha-game-maker/releases/latest",
-    "build": "2026.12.08.23",
+    "build": "2026.12.08.24",
     "minShell": "2026.11.13.3"
   },
   "feedback": "",
-  "at": "2026-12-08T16:26:08.547226Z"
+  "at": "2026-12-08T16:51:54.201446Z"
 }

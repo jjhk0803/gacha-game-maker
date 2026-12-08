@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <script>
 (function(){
-  var BUILT='2026.12.08.23'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
+  var BUILT='2026.12.08.24'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
   function vc(a,b){a=String(a||'').split(/\D+/).map(Number);b=String(b||'').split(/\D+/).map(Number);for(var i=0;i<Math.max(a.length,b.length);i++){var x=a[i]||0,y=b[i]||0;if(x!==y)return x<y?-1:1;}return 0;}
   if(window.__LIVE__) return;
   if(window.indexedDB){window.__STORAGE_SHELL__=BUILT;return;}
@@ -14875,6 +14875,27 @@ body.play [data-act='v2edit'].retired-repair {
 }
 .fxm-stage .v2-fx-preview-label {
   transform: translate(-50%, -50%);
+}
+.fxm-stage-note {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 35;
+  pointer-events: none;
+  width: max-content;
+  max-width: calc(100% - 20px);
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(14, 12, 24, 0.72);
+  color: rgba(245, 240, 255, 0.92);
+  font-size: 0.74rem;
+  line-height: 1.38;
+  text-align: center;
+  word-break: keep-all;
+  white-space: pre-line;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 .fxm-on {
   display: none;
@@ -46131,9 +46152,18 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
       });
     const grouping = GGMCombat.deliveryStructure(s),
       members = new Set(grouping?.members || []),
+      isNonEnemyTarget = t =>
+        /^(self|ally|allies|other_allies|random_allies|same_element|same_faction|role_allies|slot_ally)$/.test(
+          t || 'enemy'
+        ),
+      hasAttackPreview = choices.some(
+        effect =>
+          effect.type === 'follow' || (!isNonEnemyTarget(effect.target) && (V.ATTACK.has(effect.type) || !grouping))
+      ),
+      previewChoices = options.attackOnly && !hasAttackPreview ? [{ type: 'damage', target: 'enemy' }] : choices,
       // 궁극기 전용 층은 미리보기에서도 첫 효과에 한 번만.
-      first = choices.findIndex((_, i) => !members.has(i));
-    choices.forEach((effect, index) => {
+      first = previewChoices.findIndex((_, i) => !members.has(i));
+    previewChoices.forEach((effect, index) => {
       if (members.has(index)) return;
       const e = { ...effect, kind: effect.type, phase: effect.type === 'delayed' ? 'prepare' : 'hit' },
         p = {
@@ -49118,6 +49148,18 @@ function fxmSyncChrome() {
   el.querySelectorAll('[data-fxm-act=reset]').forEach(b => (b.disabled = !curChanged));
   el.querySelectorAll('[data-fxm-act=apply]').forEach(b => (b.disabled = !changed));
 }
+function fxmIsNonAttackSkill(s) {
+  const list = Array.isArray(s?.effects) ? s.effects : [];
+  if (!list.length) return false;
+  return !list.some(
+    e =>
+      e &&
+      (e.type === 'follow' ||
+        !/^(self|ally|allies|other_allies|random_allies|same_element|same_faction|role_allies|slot_ally)$/.test(
+          e.target || 'enemy'
+        ))
+  );
+}
 function fxmStage() {
   const d = FXM,
     host = document.querySelector('#fxm .fxm-stage');
@@ -49133,6 +49175,16 @@ function fxmStage() {
     attackOnly: true,
     portrait: true
   });
+  if (d.slot !== 'basic' && fxmIsNonAttackSkill(d.draft)) {
+    const note = document.createElement('div');
+    note.className = 'fxm-stage-note';
+    note.setAttribute('role', 'status');
+    note.textContent =
+      d.slot === 'ultimate'
+        ? '강화형 궁극기라 실제 전투에는\n이 이펙트가 적용되지 않아요'
+        : '강화·지원 스킬이라 실제 전투에는\n이 이펙트가 적용되지 않아요';
+    host.append(note);
+  }
   if (d.loop)
     d.timer = setTimeout(() => {
       if (FXM === d) fxmStage();

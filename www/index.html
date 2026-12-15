@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <script>
 (function(){
-  var BUILT='2026.12.08.24'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
+  var BUILT='2026.12.15.7'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
   function vc(a,b){a=String(a||'').split(/\D+/).map(Number);b=String(b||'').split(/\D+/).map(Number);for(var i=0;i<Math.max(a.length,b.length);i++){var x=a[i]||0,y=b[i]||0;if(x!==y)return x<y?-1:1;}return 0;}
   if(window.__LIVE__) return;
   if(window.indexedDB){window.__STORAGE_SHELL__=BUILT;return;}
@@ -29093,6 +29093,8 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
       this.id = true;
       this.fade = 1;
       this.lightK = 1;
+      this.ringCap = 0;
+      this.ringAlpha = 1;
       return this;
     }
     place(x, y, flip = false, angle = 0, scale = 1) {
@@ -29281,14 +29283,18 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
       });
     }
     ring(cx, cy, r, w, c, a = 1) {
-      if (r <= 0.5 || w <= 0.15) return;
-      const baseW = Math.max(0.85, w);
+      if (this.ringAlpha <= 0 || r <= 0.5 || w <= 0.15) return;
+      if (this.ringCap > 0 && r > this.ringCap) {
+        r = this.ringCap;
+      }
+      const rAlpha = this.ringAlpha ?? 1;
+      const baseW = Math.max(0.85, w * (rAlpha < 0.99 ? 0.75 : 1));
       const r0 = Math.max(0, r - baseW);
       const r2 = r * r;
       const r02 = r0 * r0;
       const invSpan = 1 / (r - r0 || 1);
       const seed = Math.round(cx * 0.2) * 1.3 + Math.round(cy * 0.2) * 2.1;
-      const fade = this.fade;
+      const fade = this.fade * rAlpha;
       const fa = typeof a === 'function';
       const fc = typeof c === 'function';
       const fixedA = fa ? 0 : clamp(a) * fade;
@@ -30340,9 +30346,9 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
   }
 
   function pfxPixelSize(w, h) {
-    if (!w || !h) return 2;
-    const uiScale = w < 340 || h < 460 ? clamp(Math.min(w / 340, h / 460), 0.65, 1) : 1;
-    let px = 2 * uiScale;
+    if (!w || !h) return 1.5;
+    const uiScale = w < 500 || h < 520 ? clamp(Math.min(w / 500, h / 520), 0.65, 1) : 1;
+    let px = 1.5 * uiScale;
     const maxPixels = 108000;
     const est = (w / px) * (h / px);
     if (est > maxPixels) px *= Math.sqrt(est / maxPixels);
@@ -30475,7 +30481,6 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     }
     if (!ctx) return null;
     canvas.className = 'v6-fx-canvas';
-    canvas.style.imageRendering = 'pixelated';
     canvas.setAttribute('aria-hidden', 'true');
     mount.append(canvas);
     host.dataset.fxCanvas = '1';
@@ -30568,8 +30573,9 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     if (!entry) return null;
     if (!entry.w || entry.dirtySize) fit(entry);
     const maxTasks = isMobileVfx() ? 10 : 28;
-    if (!keep && entry.pfx.tasks.length >= maxTasks) {
-      const idx = entry.pfx.tasks.findIndex(t => !t.keep);
+    const cpuCount = entry.pfx.tasks.reduce((n, t) => n + (t.sheetOnly ? 0 : 1), 0);
+    if (!keep && (cpuCount >= maxTasks || entry.pfx.tasks.length >= 36)) {
+      const idx = entry.pfx.tasks.findIndex(t => !t.keep && (cpuCount >= maxTasks ? !t.sheetOnly : true));
       if (idx >= 0) entry.pfx.tasks.splice(idx, 1);
     }
     const maxBudget = budget();
@@ -30668,77 +30674,97 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
             t.drawVectorBack(g, t.age, entry.w || 390, entry.h || 600);
             g.restore();
           }
-          const throttleMs = isMobileVfx() ? 30 : 0;
-          const skipCpu = throttleMs > 0 && pfxState.hasCur && now - pfxState.lastRender < throttleMs;
-          if (!skipCpu) {
-            pfxState.lastRender = now;
-            pfxState.gpuGlows.length = 0;
-            clearFrame(pfxState.frame);
-            const painter = new Painter(pfxState.frame);
-            painter.gpuGlows = pfxState.gpuGlows;
-            const lightK = entry.pfx.tasks.length > 4 ? 0.7 : 1;
-            for (const t of entry.pfx.tasks) {
-              const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
-              if (tf <= 0.004) continue;
-              painter.reset();
-              painter.fade = tf;
-              painter.lightK = lightK * (t.lightScale ?? 1);
-              t.drawBack?.(painter, t.age, pfxState.px);
+          let hasCpuTasks = false;
+          for (let i = 0; i < entry.pfx.tasks.length; i++) {
+            const t = entry.pfx.tasks[i];
+            if (!t.sheetOnly && (t.draw || t.drawBack)) {
+              hasCpuTasks = true;
+              break;
             }
-            for (const t of entry.pfx.tasks) {
-              const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
-              if (tf <= 0.004) continue;
-              painter.reset();
-              painter.fade = tf;
-              painter.lightK = lightK * (t.lightScale ?? 1);
-              t.draw?.(painter, t.age, pfxState.px);
+          }
+          if (hasCpuTasks) {
+            const throttleMs = isMobileVfx() ? 30 : 0;
+            const skipCpu = throttleMs > 0 && pfxState.hasCur && now - pfxState.lastRender < throttleMs;
+            if (!skipCpu) {
+              pfxState.lastRender = now;
+              pfxState.gpuGlows.length = 0;
+              clearFrame(pfxState.frame);
+              const painter = new Painter(pfxState.frame);
+              painter.gpuGlows = pfxState.gpuGlows;
+              const lightK = entry.pfx.tasks.length > 4 ? 0.7 : 1;
+              for (const t of entry.pfx.tasks) {
+                if (t.sheetOnly || !t.drawBack) continue;
+                const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
+                if (tf <= 0.004) continue;
+                painter.reset();
+                painter.fade = tf;
+                painter.lightK = lightK * (t.lightScale ?? 1);
+                t.drawBack(painter, t.age, pfxState.px);
+              }
+              for (const t of entry.pfx.tasks) {
+                if (t.sheetOnly || !t.draw) continue;
+                const tf = t.noFade ? 1 : 1 - smooth(Math.max(0.05, t.life - 0.14), t.life, t.age);
+                if (tf <= 0.004) continue;
+                painter.reset();
+                painter.fade = tf;
+                painter.lightK = lightK * (t.lightScale ?? 1);
+                t.draw(painter, t.age, pfxState.px);
+              }
+              const curF = pfxState.frame;
+              const prev = pfxState.prevDirty;
+              const hasCur = curF.x0 <= curF.x1 && curF.y0 <= curF.y1;
+              const hasPrev = prev && prev.x0 <= prev.x1 && prev.y0 <= prev.y1;
+              pfxState.hasCur = hasCur;
+              if (hasCur || hasPrev) {
+                const dirty = {
+                  x0: hasCur && hasPrev ? Math.min(curF.x0, prev.x0) : hasCur ? curF.x0 : prev.x0,
+                  y0: hasCur && hasPrev ? Math.min(curF.y0, prev.y0) : hasCur ? curF.y0 : prev.y0,
+                  x1: hasCur && hasPrev ? Math.max(curF.x1, prev.x1) : hasCur ? curF.x1 : prev.x1,
+                  y1: hasCur && hasPrev ? Math.max(curF.y1, prev.y1) : hasCur ? curF.y1 : prev.y1
+                };
+                composite(curF, pfxState.img.data, 1, dirty);
+                pfxState.offCtx?.putImageData?.(
+                  pfxState.img,
+                  0,
+                  0,
+                  dirty.x0,
+                  dirty.y0,
+                  dirty.x1 - dirty.x0 + 1,
+                  dirty.y1 - dirty.y0 + 1
+                );
+                pfxState.prevDirty = hasCur ? { x0: curF.x0, y0: curF.y0, x1: curF.x1, y1: curF.y1 } : null;
+              }
             }
-            const curF = pfxState.frame;
-            const prev = pfxState.prevDirty;
-            const hasCur = curF.x0 <= curF.x1 && curF.y0 <= curF.y1;
-            const hasPrev = prev && prev.x0 <= prev.x1 && prev.y0 <= prev.y1;
-            pfxState.hasCur = hasCur;
-            if (hasCur || hasPrev) {
-              const dirty = {
-                x0: hasCur && hasPrev ? Math.min(curF.x0, prev.x0) : hasCur ? curF.x0 : prev.x0,
-                y0: hasCur && hasPrev ? Math.min(curF.y0, prev.y0) : hasCur ? curF.y0 : prev.y0,
-                x1: hasCur && hasPrev ? Math.max(curF.x1, prev.x1) : hasCur ? curF.x1 : prev.x1,
-                y1: hasCur && hasPrev ? Math.max(curF.y1, prev.y1) : hasCur ? curF.y1 : prev.y1
-              };
-              composite(curF, pfxState.img.data, 1, dirty);
-              pfxState.offCtx?.putImageData?.(
-                pfxState.img,
+            if (pfxState.hasCur) {
+              g.globalAlpha = 1;
+              g.globalCompositeOperation = 'source-over';
+              const prevSmooth = g.imageSmoothingEnabled;
+              g.imageSmoothingEnabled = true;
+              g.drawImage(
+                pfxState.off,
                 0,
                 0,
-                dirty.x0,
-                dirty.y0,
-                dirty.x1 - dirty.x0 + 1,
-                dirty.y1 - dirty.y0 + 1
+                entry.w || pfxState.pw * pfxState.px,
+                entry.h || pfxState.ph * pfxState.px
               );
-              pfxState.prevDirty = hasCur ? { x0: curF.x0, y0: curF.y0, x1: curF.x1, y1: curF.y1 } : null;
+              g.imageSmoothingEnabled = prevSmooth;
             }
-          }
-          if (pfxState.hasCur) {
-            g.globalAlpha = 1;
-            g.globalCompositeOperation = 'source-over';
-            const prevSmooth = g.imageSmoothingEnabled;
-            g.imageSmoothingEnabled = false;
-            g.drawImage(pfxState.off, 0, 0, entry.w || pfxState.pw * pfxState.px, entry.h || pfxState.ph * pfxState.px);
-            g.imageSmoothingEnabled = prevSmooth;
-          }
-          if (pfxState.gpuGlows.length) {
-            const pxScale = pfxState.px || 2;
-            g.globalCompositeOperation = 'lighter';
-            for (let i = 0; i < pfxState.gpuGlows.length; i++) {
-              const gl = pfxState.gpuGlows[i];
-              const sp = sprite('glow', hexFrom32(gl.c), 64);
-              if (!sp) continue;
-              const rad = gl.r * pxScale;
-              g.globalAlpha = clamp(gl.k * 0.72, 0, 1);
-              g.drawImage(sp, gl.x * pxScale - rad, gl.y * pxScale - rad, rad * 2, rad * 2);
+            if (pfxState.gpuGlows.length) {
+              const pxScale = pfxState.px || 2;
+              g.globalCompositeOperation = 'lighter';
+              for (let i = 0; i < pfxState.gpuGlows.length; i++) {
+                const gl = pfxState.gpuGlows[i];
+                const sp = sprite('glow', hexFrom32(gl.c), 64);
+                if (!sp) continue;
+                const rad = gl.r * pxScale;
+                g.globalAlpha = clamp(gl.k * 0.55, 0, 1);
+                g.drawImage(sp, gl.x * pxScale - rad, gl.y * pxScale - rad, rad * 2, rad * 2);
+              }
+              g.globalAlpha = 1;
+              g.globalCompositeOperation = 'source-over';
             }
-            g.globalAlpha = 1;
-            g.globalCompositeOperation = 'source-over';
+          } else if (pfxState.prevDirty || pfxState.hasCur || pfxState.gpuGlows.length) {
+            resetPfxSurface(pfxState);
           }
           for (const t of entry.pfx.tasks) {
             if (!t.drawVector) continue;
@@ -30966,6 +30992,215 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     }
   }
 
+  // ── 스프라이트 시트 프리베이크 + LRU 캐시 (60fps GPU drawImage, 전투 중 CPU 픽셀 연산 0%) ──
+  const SHEET_CACHE = new Map();
+  const SHEET_LIMIT = 16;
+  const BAKE_QUEUE = new Map();
+  let bakeTimer = 0;
+  let sheetTmpCanvas = null;
+  let sheetTmpCtx = null;
+  let sheetTmpFrame = null;
+  let sheetTmpImg = null;
+  let sheetTmpBox = 0;
+
+  function touchSheet(key) {
+    const hit = SHEET_CACHE.get(key);
+    if (!hit) return null;
+    SHEET_CACHE.delete(key);
+    SHEET_CACHE.set(key, hit);
+    return hit;
+  }
+
+  function evictOldestSheet() {
+    const oldestKey = SHEET_CACHE.keys().next().value;
+    if (oldestKey === undefined) return;
+    const old = SHEET_CACHE.get(oldestKey);
+    SHEET_CACHE.delete(oldestKey);
+    if (old?.canvas) {
+      old.canvas.width = 0;
+      old.canvas.height = 0;
+    }
+  }
+
+  function clearSheets() {
+    for (const entry of SHEET_CACHE.values()) {
+      if (entry?.canvas) {
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+      }
+    }
+    SHEET_CACHE.clear();
+    BAKE_QUEUE.clear();
+    if (bakeTimer) {
+      clearTimeout(bakeTimer);
+      bakeTimer = 0;
+    }
+  }
+
+  function queueBake(key, fn) {
+    if (!key || SHEET_CACHE.has(key) || BAKE_QUEUE.has(key) || root.__GGM_NO_BAKE) return;
+    BAKE_QUEUE.set(key, fn);
+    if (!bakeTimer) {
+      bakeTimer = setTimeout(drainBakeQueue, 32);
+    }
+  }
+
+  function drainBakeQueue() {
+    bakeTimer = 0;
+    const next = BAKE_QUEUE.entries().next();
+    if (next.done) return;
+    const [key, fn] = next.value;
+    BAKE_QUEUE.delete(key);
+    if (!SHEET_CACHE.has(key)) {
+      try {
+        fn();
+      } catch {}
+    }
+    if (BAKE_QUEUE.size) {
+      bakeTimer = setTimeout(drainBakeQueue, 16);
+    }
+  }
+
+  function bakeSheet(key, spec) {
+    if (!key || !spec || root.__GGM_NO_BAKE) return null;
+    const cached = touchSheet(key);
+    if (cached) return cached;
+    const doc = root.document;
+    if (!doc?.createElement) return null;
+    const box = spec.box || 128;
+    const sim = spec.create(spec.cx ?? box * 0.5, spec.cy ?? box * 0.5, box);
+    if (!sim) return null;
+    const life = Math.max(0.15, sim.life || spec.life || 0.88);
+    const frames = Math.min(64, Math.max(12, spec.frames || Math.round(life * 60)));
+    const cols = Math.min(frames, spec.cols || Math.ceil(Math.sqrt(frames)));
+    const rows = Math.ceil(frames / cols);
+    const cx = spec.cx ?? box * 0.5;
+    const cy = spec.cy ?? box * 0.5;
+    const sheet = doc.createElement('canvas');
+    sheet.width = box * cols;
+    sheet.height = box * rows;
+    const sheetCtx = sheet.getContext?.('2d');
+    if (!sheetCtx || typeof sheetCtx.drawImage !== 'function') return null;
+
+    if (!sheetTmpCanvas) {
+      sheetTmpCanvas = doc.createElement('canvas');
+      sheetTmpCtx = sheetTmpCanvas.getContext?.('2d') || null;
+    }
+    if (!sheetTmpCtx) return null;
+    if (sheetTmpBox !== box || !sheetTmpFrame || !sheetTmpImg) {
+      sheetTmpCanvas.width = box;
+      sheetTmpCanvas.height = box;
+      sheetTmpFrame = createFrame(box, box);
+      sheetTmpImg = makeImageData(sheetTmpCtx, box, box);
+      sheetTmpBox = box;
+    }
+
+    const dt = life / frames;
+    const fr = sheetTmpFrame;
+    const img = sheetTmpImg;
+    const painter = new Painter(fr);
+    const bakeGlows = [];
+    painter.gpuGlows = bakeGlows;
+    let peakCount = Math.max(4, sim.count ? sim.count() : 8);
+
+    for (let fi = 0; fi < frames; fi++) {
+      const t = fi * dt;
+      if (fi > 0) sim.update?.(dt, t);
+      if (sim.count) peakCount = Math.max(peakCount, sim.count());
+      const tf = sim.noFade ? 1 : 1 - smooth(Math.max(0.05, life - 0.14), life, t);
+      if (tf <= 0.004) continue;
+      bakeGlows.length = 0;
+      clearFrame(fr, true);
+      painter.reset();
+      painter.fade = tf;
+      painter.lightK = sim.lightScale ?? 1;
+      sim.drawBack?.(painter, t);
+      painter.reset();
+      painter.fade = tf;
+      painter.lightK = sim.lightScale ?? 1;
+      sim.draw?.(painter, t);
+      const col = fi % cols;
+      const row = (fi / cols) | 0;
+      const ox = col * box;
+      const oy = row * box;
+      if (fr.x0 <= fr.x1 && fr.y0 <= fr.y1) {
+        img.data.fill(0);
+        composite(fr, img.data, 1, { x0: fr.x0, y0: fr.y0, x1: fr.x1, y1: fr.y1 });
+        sheetTmpCtx.putImageData?.(img, 0, 0);
+        sheetCtx.globalAlpha = 1;
+        sheetCtx.globalCompositeOperation = 'source-over';
+        sheetCtx.drawImage(sheetTmpCanvas, 0, 0, box, box, ox, oy, box, box);
+      }
+      if (bakeGlows.length) {
+        sheetCtx.save?.();
+        sheetCtx.beginPath?.();
+        sheetCtx.rect?.(ox, oy, box, box);
+        sheetCtx.clip?.();
+        sheetCtx.globalCompositeOperation = 'lighter';
+        for (let gi = 0; gi < bakeGlows.length; gi++) {
+          const gl = bakeGlows[gi];
+          const sp = sprite('glow', hexFrom32(gl.c), 64);
+          if (!sp) continue;
+          const rad = gl.r;
+          sheetCtx.globalAlpha = clamp(gl.k * 0.55, 0, 1);
+          sheetCtx.drawImage(sp, ox + gl.x - rad, oy + gl.y - rad, rad * 2, rad * 2);
+        }
+        sheetCtx.restore?.();
+      }
+    }
+
+    const record = {
+      key,
+      canvas: sheet,
+      box,
+      frames,
+      cols,
+      life,
+      cx,
+      cy,
+      count: Math.min(48, Math.max(4, peakCount))
+    };
+    while (SHEET_CACHE.size >= SHEET_LIMIT) evictOldestSheet();
+    SHEET_CACHE.set(key, record);
+    return record;
+  }
+
+  function playSheet(host, sheet, x, y, options = {}) {
+    if (!host || !sheet?.canvas) return null;
+    const scaleMul = options.scale || 1;
+    const delay = Math.max(0, options.delay || 0);
+    const tag = options.tag;
+    const life = delay + sheet.life;
+    return spawnPfx(
+      host,
+      ({ px }) => ({
+        life,
+        tag,
+        sheetOnly: true,
+        weight: Math.min(16, Math.max(4, Math.round(sheet.count * 0.4))),
+        count: () => sheet.count,
+        drawVector(g, t) {
+          if (t < delay) return;
+          const localT = t - delay;
+          if (localT >= sheet.life) return;
+          const idx = Math.min(sheet.frames - 1, Math.floor((localT / sheet.life) * sheet.frames));
+          const sx = (idx % sheet.cols) * sheet.box;
+          const sy = ((idx / sheet.cols) | 0) * sheet.box;
+          const sc = px * scaleMul;
+          const dw = sheet.box * sc;
+          const dh = sheet.box * sc;
+          const dx = x - sheet.cx * sc;
+          const dy = y - sheet.cy * sc;
+          const prevSmooth = g.imageSmoothingEnabled;
+          g.imageSmoothingEnabled = true;
+          g.drawImage(sheet.canvas, sx, sy, sheet.box, sheet.box, dx, dy, dw, dh);
+          g.imageSmoothingEnabled = prevSmooth;
+        }
+      }),
+      !!options.keep
+    );
+  }
+
   const pfx = Object.freeze({
     TAU,
     clamp,
@@ -31004,7 +31239,14 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     composite,
     spawn: spawnPfx,
     trimTasks,
-    renderOffscreen
+    renderOffscreen,
+    bakeSheet,
+    playSheet,
+    queueBake,
+    getSheet: key => touchSheet(key),
+    hasSheet: key => SHEET_CACHE.has(key),
+    sheetCount: () => SHEET_CACHE.size,
+    clearSheets
   });
 
   root.GGMVFXCanvas = Object.freeze({
@@ -31276,16 +31518,17 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
         )
       );
     list.push(
-      ...flare(x, y, c.main, (options.lite ? 120 : 220) * power, options.lite ? 180 : 280, options.support ? 0 : 40),
+      ...flare(x, y, c.main, (options.lite ? 88 : 156) * power, options.lite ? 180 : 280, options.support ? 0 : 40),
       {
         kind: 'ring',
         color: '#ffffff',
         x,
         y,
-        size: 12,
-        endSize: (options.lite ? 60 : 118) * power,
-        width: 2.6,
-        life: 280,
+        size: 10,
+        endSize: (options.lite ? 38 : 62) * power,
+        width: 1.8,
+        alpha: 0.65,
+        life: 240,
         delay: 50,
         ease: 'expo'
       }
@@ -31297,10 +31540,11 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
         color: c.main,
         x,
         y,
-        size: 10,
-        endSize: 86 * power,
-        width: 5,
-        life: 360,
+        size: 8,
+        endSize: 48 * power,
+        width: 3.2,
+        alpha: 0.65,
+        life: 300,
         delay: 100,
         ease: 'expo'
       },
@@ -31660,11 +31904,317 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
   let seedSeq = 17;
   const nextSeed = () => (seedSeq = (seedSeq + 97) & 0xfffffff);
 
+  function vecScale(w, h, isUlt) {
+    const base = Math.max(0.54, Math.min(0.76, (Math.min(w, h) / 360) * 0.75));
+    return base * (isUlt ? 1 : 0.86);
+  }
+
+  function hashSheetSeed(str) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h & 0xfffffff || 137;
+  }
+
+  function sheetPalKey(pxEng, pal, color) {
+    if (pal && pxEng.PAL_RAMPS?.[pal]) return pal;
+    if (color && pxEng.nearestPalId) return pxEng.nearestPalId(color) || String(color);
+    return String(color || 'default');
+  }
+
+  function bakeHitSheet(kind, pal, color, isUlt, isMid, dirKey, sync = false) {
+    const pxEng = PFX();
+    if (!pxEng?.bakeSheet || !kind || kind === '없음' || PFX_KIT.hasVectorSpell?.(kind)) return null;
+    const pk = sheetPalKey(pxEng, pal, color);
+    const key = `hit|${kind}|${pk}|${isUlt ? 1 : 0}|${isMid ? 1 : 0}|${dirKey}`;
+    const cached = pxEng.getSheet?.(key);
+    if (cached) return cached;
+    const box = isMid ? 144 : isUlt ? 224 : 192;
+    const life = isMid ? 0.44 : isUlt ? 0.96 : 0.88;
+    const frames = isMid ? 26 : isUlt ? 58 : 52;
+    const cols = isMid ? 6 : 8;
+    const C = pxEng.resolveRamp(pal, color);
+    const runBake = () =>
+      pxEng.bakeSheet(key, {
+        box,
+        frames,
+        cols,
+        life,
+        create(cx, cy) {
+          const R = new pxEng.Rng(hashSheetSeed(key));
+          const cap = isMid ? 24 : isUlt ? 84 : 42;
+          const ps = new pxEng.Particles({
+            rng: R,
+            cap: Math.max(4, Math.floor(cap * 0.65)),
+            ramp: C.slice().reverse(),
+            sparks: [pxEng.WHITE, C[6], C[4], C[2]],
+            haze: C[4],
+            gravity: 240
+          });
+          const bits = new pxEng.Bits({ gravity: 290, cap: Math.max(2, Math.floor(cap * 0.35)) });
+          const lights = new pxEng.Lights();
+          const hitDensity = isMid ? 0.5 : isUlt ? 1 : 0.62;
+          const o = {
+            x: cx,
+            y: cy,
+            gy: cy + 12,
+            dir: dirKey === 'd' ? Math.PI / 2 : -Math.PI / 2,
+            seed: R.int(1, 99999),
+            isMid,
+            isUlt,
+            isFinish: isUlt,
+            hitIndex: 0,
+            C,
+            density: hitDensity,
+            count: (n, min = 1) => Math.max(min, Math.min(cap, Math.round(n * hitDensity * (isUlt ? 1.2 : 1))))
+          };
+          lights.add(
+            cx,
+            cy,
+            isMid ? 28 : isUlt ? 74 : 42,
+            C[4],
+            isMid ? 0.42 : isUlt ? 0.92 : 0.58,
+            isMid ? 0.18 : isUlt ? 0.44 : 0.3
+          );
+          lights.add(
+            cx,
+            cy,
+            isMid ? 14 : isUlt ? 38 : 22,
+            pxEng.WHITE,
+            isMid ? 0.58 : isUlt ? 0.9 : 0.68,
+            isMid ? 0.07 : isUlt ? 0.13 : 0.09
+          );
+          PFX_KIT.spawnHitDebris?.(kind, ps, bits, R, o, C);
+          let delayedBurst = false;
+          return {
+            life,
+            lightScale: isMid ? 0.52 : 1,
+            count: () => Math.max(4, ps.count + bits.count),
+            update(dt, t) {
+              if (!delayedBurst && isUlt && t >= 0.246) {
+                delayedBurst = true;
+                PFX_KIT.spawnDelayedHitDebris?.(kind, ps, bits, R, o, C);
+              }
+              ps.update(dt);
+              bits.update(dt);
+              lights.update(dt);
+            },
+            drawBack(p, t) {
+              p.ringCap = isUlt ? 44 : 30;
+              p.ringAlpha = isMid ? 0 : isUlt ? 0.72 : 0.48;
+              PFX_KIT.drawHitShape?.(p, kind, t, o, C, true);
+              ps.draw(p, 'back');
+            },
+            draw(p, t) {
+              p.ringCap = isUlt ? 44 : 30;
+              p.ringAlpha = isMid ? 0 : isUlt ? 0.72 : 0.48;
+              PFX_KIT.drawHitShape?.(p, kind, t, o, C, false);
+              bits.draw(p);
+              ps.draw(p, 'front');
+              lights.draw(p);
+            }
+          };
+        }
+      });
+    if (sync) return runBake();
+    pxEng.queueBake?.(key, runBake);
+    return null;
+  }
+
+  function bakeCastSheet(style, pal, color, isUlt, sync = false) {
+    const pxEng = PFX();
+    if (!pxEng?.bakeSheet || !style || style === '없음' || style === '전술 락온' || PFX_KIT.hasVectorCast?.(style))
+      return null;
+    const pk = sheetPalKey(pxEng, pal, color);
+    const key = `cast|${style}|${pk}|${isUlt ? 1 : 0}`;
+    const cached = pxEng.getSheet?.(key);
+    if (cached) return cached;
+    const box = isUlt ? 208 : 176;
+    const castDur = isUlt ? 0.46 : 0.36;
+    const life = castDur + (isUlt ? 0.38 : 0.34);
+    const frames = isUlt ? 50 : 42;
+    const cols = 8;
+    const C = pxEng.resolveRamp(pal, color);
+    const runBake = () =>
+      pxEng.bakeSheet(key, {
+        box,
+        frames,
+        cols,
+        life,
+        create(cx, cy) {
+          const R = new pxEng.Rng(hashSheetSeed(key));
+          const ps = new pxEng.Particles({
+            rng: R,
+            cap: isUlt ? 64 : 20,
+            ramp: C.slice().reverse(),
+            sparks: [pxEng.WHITE, C[6], C[4], C[2]],
+            haze: C[4],
+            gravity: 160
+          });
+          const o = {
+            fx: cx,
+            fy: cy,
+            x: cx,
+            y: cy,
+            gy: cy + 12,
+            dir: -Math.PI / 2,
+            isFirstBurst: true,
+            isFirstTarget: true,
+            isUlt,
+            seed: R.int(1, 99999)
+          };
+          const acc = { v: 0 };
+          return {
+            life,
+            count: () => Math.max(4, ps.count),
+            update(dt, t) {
+              PFX_KIT.updateCast?.(style, dt, t, castDur, o, ps, R, C, acc);
+              ps.update(dt);
+            },
+            drawBack(p, t) {
+              PFX_KIT.drawCast?.(p, style, t, castDur, o, C, true);
+              ps.draw(p, 'back');
+            },
+            draw(p, t) {
+              PFX_KIT.drawCast?.(p, style, t, castDur, o, C, false);
+              ps.draw(p, 'front');
+            }
+          };
+        }
+      });
+    if (sync) return runBake();
+    pxEng.queueBake?.(key, runBake);
+    return null;
+  }
+
+  function bakeLingerSheet(style, pal, color, sync = false) {
+    const pxEng = PFX();
+    if (!pxEng?.bakeSheet || !style || style === '없음' || style === '혈기 수혈') return null;
+    const pk = sheetPalKey(pxEng, pal, color);
+    const key = `linger|${style}|${pk}`;
+    const cached = pxEng.getSheet?.(key);
+    if (cached) return cached;
+    const box = 176;
+    const frames = 60;
+    const cols = 8;
+    const C = pxEng.resolveRamp(pal, color);
+    const life = 1.05;
+    const runBake = () =>
+      pxEng.bakeSheet(key, {
+        box,
+        frames,
+        cols,
+        life,
+        create(cx, cy) {
+          const R = new pxEng.Rng(hashSheetSeed(key));
+          const ps = new pxEng.Particles({
+            rng: R,
+            cap: 44,
+            ramp: C.slice().reverse(),
+            sparks: [pxEng.WHITE, C[6], C[4], C[2]],
+            haze: C[4],
+            gravity: 180
+          });
+          const o = {
+            x: cx,
+            y: cy,
+            gy: cy + 12,
+            cx: cx - 32,
+            cy: cy + 28,
+            seed: R.int(1, 99999),
+            density: 1
+          };
+          const acc = { v: 0 };
+          return {
+            life,
+            count: () => Math.max(4, ps.count),
+            update(dt, t) {
+              PFX_KIT.updateLinger?.(style, dt, t, life, o, ps, R, C, acc);
+              ps.update(dt);
+            },
+            drawBack(p, t) {
+              PFX_KIT.drawLinger?.(p, style, t, life, o, C, true);
+              ps.draw(p, 'back');
+            },
+            draw(p, t) {
+              PFX_KIT.drawLinger?.(p, style, t, life, o, C, false);
+              ps.draw(p, 'front');
+            }
+          };
+        }
+      });
+    if (sync) return runBake();
+    pxEng.queueBake?.(key, runBake);
+    return null;
+  }
+
+  async function prebakeBattle(allies, enemies, options = {}) {
+    const pxEng = PFX();
+    if (!pxEng?.bakeSheet || root.__GGM_NO_BAKE || F()?.reduced?.()) return 0;
+    const jobs = [];
+    const seen = new Set();
+    const limit = Math.min(16, Math.max(1, options.limit || 16));
+    const pushJob = (id, fn) => {
+      if (!id || seen.has(id) || jobs.length >= limit) return;
+      seen.add(id);
+      jobs.push(fn);
+    };
+    const collectUnit = (unit, dirKey) => {
+      if (!unit) return;
+      const c = unit.c || unit;
+      const looks = [];
+      if (c.basicLook) looks.push({ look: c.basicLook, ult: false });
+      if (c.basicModeLook) looks.push({ look: c.basicModeLook, ult: false });
+      const skills = c.skills || {};
+      for (const sl of ['passive', 'active', 'ultimate']) {
+        const sk = skills[sl];
+        if (!sk) continue;
+        if (sk.look) looks.push({ look: sk.look, ult: sl === 'ultimate', color: sk.color });
+      }
+      for (const { look, ult, color } of looks) {
+        if (!look || typeof look !== 'object') continue;
+        const pal = look.pal || null;
+        const pk = sheetPalKey(pxEng, pal, color);
+        if (look.hit && look.hit !== '없음') {
+          const hk = mapHit(look.hit);
+          if (hk && hk !== '없음' && !PFX_KIT.hasVectorSpell?.(hk)) {
+            pushJob(`hit|${hk}|${pk}|${ult ? 1 : 0}|0|${dirKey}`, () =>
+              bakeHitSheet(hk, pal, color, ult, false, dirKey, true)
+            );
+          }
+        }
+        if (look.cast && look.cast !== '없음' && look.cast !== '전술 락온' && !PFX_KIT.hasVectorCast?.(look.cast)) {
+          pushJob(`cast|${look.cast}|${pk}|${ult ? 1 : 0}`, () => bakeCastSheet(look.cast, pal, color, ult, true));
+        }
+        if (look.linger && look.linger !== '없음' && look.linger !== '혈기 수혈') {
+          pushJob(`linger|${look.linger}|${pk}`, () => bakeLingerSheet(look.linger, pal, color, true));
+        }
+      }
+    };
+    (Array.isArray(allies) ? allies : []).forEach(u => collectUnit(u, 'u'));
+    (Array.isArray(enemies) ? enemies : []).forEach(u => collectUnit(u, 'd'));
+    if (!jobs.length) return 0;
+    const sig = options.signal;
+    let done = 0;
+    for (const run of jobs) {
+      if (sig?.aborted) break;
+      try {
+        run();
+      } catch {}
+      done++;
+      options.onProgress?.(done, jobs.length);
+      await new Promise(r => setTimeout(r, 0));
+    }
+    return done;
+  }
+
   function impact(host, x, y, style, options = {}) {
     const f = F();
     if (!f || f.reduced() || !host || !Number.isFinite(x) || !Number.isFinite(y)) return 0;
     const c = tone(options.color, options.palette),
-      power = (options.power || 1) * (options.ult ? 1.35 : 1);
+      power = (options.power || 1) * (options.ult ? 0.92 : 0.78);
     if (style === 'heal' || style === 'shield') {
       const list = [];
       if (style === 'heal') {
@@ -31711,6 +32261,29 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     const C = pxEng.resolveRamp(options.pal, options.color);
     const isMid = !!options.isMid;
     if (isMid) pxEng.trimTasks?.(host, 'mid-hit', 0.12);
+    const isUltHit = !!options.ult && !isMid;
+    const hitDir = Number.isFinite(options.dir) ? options.dir : -Math.PI / 2;
+    const dirKey = hitDir >= 0 ? 'd' : 'u';
+    const canBakeHit = !PFX_KIT.hasVectorSpell?.(kind) && (!options.linger || options.linger === 1);
+    const hitSheet = canBakeHit ? bakeHitSheet(kind, options.pal, options.color, isUltHit, isMid, dirKey) : null;
+    if (hitSheet) {
+      const leadIn = isUltHit && options.isFinish ? 0.065 : 0;
+      const scaleMul = isUltHit ? 1 : isMid ? 0.72 : options.power && options.power < 0.8 ? 0.74 : 0.84;
+      const task = pxEng.playSheet(host, hitSheet, x, y, {
+        delay: leadIn,
+        scale: scaleMul,
+        tag: isMid ? 'mid-hit' : undefined
+      });
+      let added = task ? Math.max(4, hitSheet.count) : 0;
+      if (options.ult && !isMid && options.layer !== false) {
+        const ultDelay = options.isFinish ? 65 : 0;
+        added += f.emit(
+          host,
+          ultimateLayer(x, y, c, power, { lite: options.lite, noDarkFrame: true, delay: ultDelay })
+        ).length;
+      }
+      return added;
+    }
     const task = pxEng.spawn(host, ({ px, cap, density }) => {
       const R = new pxEng.Rng(nextSeed());
       const ps = new pxEng.Particles({
@@ -31799,16 +32372,20 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
         },
         drawVector(g, t, w, h) {
           if (!started || !vSpell || !vSpellState || !hexRamp) return;
-          const vs = Math.max(0.78, Math.min(1.05, Math.min(w, h) / 360));
+          const vs = vecScale(w, h, o.isUlt);
           PFX_KIT.drawVectorSpell?.(g, kind, Math.max(0, t - leadIn), o, px, hexRamp, vSpellState, R, vs);
         },
         drawBack(p, t) {
           if (!started) return;
+          p.ringCap = o.isUlt ? 44 : 30;
+          p.ringAlpha = isMid ? 0 : o.isUlt ? 0.72 : 0.48;
           PFX_KIT.drawHitShape?.(p, kind, Math.max(0, t - leadIn), o, C, true);
           ps.draw(p, 'back');
         },
         draw(p, t) {
           if (!started) return;
+          p.ringCap = o.isUlt ? 44 : 30;
+          p.ringAlpha = isMid ? 0 : o.isUlt ? 0.72 : 0.48;
           PFX_KIT.drawHitShape?.(p, kind, Math.max(0, t - leadIn), o, C, false);
           bits.draw(p);
           ps.draw(p, 'front');
@@ -31834,6 +32411,11 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     const C = pxEng.resolveRamp(options.pal, options.color);
     const isUlt = !!options.ult;
     const castDur = isUlt ? 0.46 : 0.36;
+    const castSheet = bakeCastSheet(style, options.pal, options.color, isUlt);
+    if (castSheet) {
+      const task = pxEng.playSheet(host, castSheet, x, y, { scale: isUlt ? 1 : 0.82 });
+      return task ? Math.max(1, castSheet.count) : 0;
+    }
     const targets =
       style === '전술 락온' && Array.isArray(options.targets) && options.targets.length
         ? options.targets
@@ -31876,12 +32458,12 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
           },
           drawVectorBack(g, t, w, h) {
             if (!vCast || !hexRamp) return;
-            const vs = Math.max(0.76, Math.min(1.05, Math.min(w, h) / 360));
+            const vs = vecScale(w, h, isUlt);
             PFX_KIT.drawVectorCast?.(g, style, t, castDur, o, px, hexRamp, vCastState, R, vs, true);
           },
           drawVector(g, t, w, h) {
             if (!vCast || !hexRamp) return;
-            const vs = Math.max(0.76, Math.min(1.05, Math.min(w, h) / 360));
+            const vs = vecScale(w, h, isUlt);
             PFX_KIT.drawVectorCast?.(g, style, t, castDur, o, px, hexRamp, vCastState, R, vs, false);
           },
           drawBack(p, t) {
@@ -31903,6 +32485,11 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     const f = F();
     if (!f || f.reduced() || !host || !style || style === '없음') return 0;
     const pxEng = PFX();
+    const lingerSheet = bakeLingerSheet(style, options.pal, options.color);
+    if (lingerSheet) {
+      const task = pxEng.playSheet(host, lingerSheet, options.ground?.x ?? hitX, y, { scale: options.ult ? 1 : 0.85 });
+      return task ? 4 : 0;
+    }
     const C = pxEng.resolveRamp(options.pal, options.color);
     const task = pxEng.spawn(host, ({ px, cap, density }) => {
       const R = new pxEng.Rng(nextSeed());
@@ -32293,14 +32880,14 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
           },
           drawVectorBack(g, t, w, h) {
             if (!vSpec || body.hidden) return;
-            const vs = Math.max(0.74, Math.min(1, Math.min(w, h) / 360));
+            const vs = vecScale(w, h, o.isUlt);
             const trim = body.ended ? Math.min(1, (vStick?.age || 0) / 0.18) : 0;
             if (trim < 1) PFX_KIT.drawVectorRibbon?.(g, hist, vSpec, hexRamp, t, trim, vs);
           },
           drawVector(g, t, w, h) {
             if (vConn && hexRamp) {
               if (!body.hidden && (!body.ended || connEndAge < connStay)) {
-                const vs = Math.max(0.76, Math.min(1.05, Math.min(w, h) / 360));
+                const vs = vecScale(w, h, o.isUlt);
                 PFX_KIT.drawVectorConnector?.(
                   g,
                   style,
@@ -32319,11 +32906,11 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
               return;
             }
             if (vSpell && vSpellState && hexRamp) {
-              const vs = Math.max(0.78, Math.min(1.05, Math.min(w, h) / 360));
+              const vs = vecScale(w, h, o.isUlt);
               PFX_KIT.drawVectorSpell?.(g, style, t, o, px, hexRamp, vSpellState, R, vs);
               return;
             }
-            const vs = Math.max(0.74, Math.min(1, Math.min(w, h) / 360));
+            const vs = vecScale(w, h, o.isUlt);
             for (const sr of sonics) {
               PFX_KIT.drawSonicRing?.(g, sr.x, sr.y, sr.dir, sr.age, sr.life, hexRamp, (sr.scale || 1) * vs);
             }
@@ -32422,7 +33009,8 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
         body.hidden = true;
       },
       auto(ms) {
-        body.auto = Math.max(1, ms);
+        const fixedMs = style === '발도' ? (options.baldoUlt ? 625 : 45) : ms;
+        body.auto = Math.max(1, fixedMs);
         place(0);
         return this;
       },
@@ -33030,7 +33618,8 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
     pathAt,
     lookDefaults,
     bodyMotion,
-    captureThumb
+    captureThumb,
+    prebakeBattle
   });
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
@@ -44070,9 +44659,11 @@ root.GGMCombat=api;if(typeof module!=='undefined'&&module.exports)module.exports
   const tempo = () => (typeof B !== 'undefined' && B ? Math.max(0.7, 1 / Math.sqrt(B.speed || 1)) : 1);
   const TIMING = Object.freeze({ cutBig: 1800, cutSmall: 1450, cutReduced: 1100, prepare: 260 });
   const flight = (fx, baldoUlt, pathName) =>
-    ((GGMCombat.FLIGHT_MS[fx] || (fx === '발도' ? (baldoUlt ? 625 : 45) : 400)) +
-      (fx !== '발도' && pathName === '일제 사출' ? 190 : 0)) *
-    tempo();
+    fx === '발도'
+      ? baldoUlt
+        ? 625
+        : 45
+      : ((GGMCombat.FLIGHT_MS[fx] || 400) + (pathName === '일제 사출' ? 190 : 0)) * tempo();
   // Projectile hits stay on screen a little longer than melee contact so the landing reads.
   const PROJECTILE_LINGER = 1.2;
   const linger = style => (PROJECTILES.has(style) ? PROJECTILE_LINGER : 1);
@@ -54326,8 +54917,9 @@ async function geminiCall(url, hdr, prompt, tier, imgs, options = {}) {
       'HARM_CATEGORY_HARASSMENT',
       'HARM_CATEGORY_HATE_SPEECH',
       'HARM_CATEGORY_SEXUALLY_EXPLICIT',
-      'HARM_CATEGORY_DANGEROUS_CONTENT'
-    ].map(c => ({ category: c, threshold: 'BLOCK_ONLY_HIGH' }))
+      'HARM_CATEGORY_DANGEROUS_CONTENT',
+      'HARM_CATEGORY_CIVIC_INTEGRITY'
+    ].map(c => ({ category: c, threshold: 'OFF' }))
   };
   const r = await http(url, {
     method: 'POST',
@@ -90114,6 +90706,16 @@ async function startStage(s, ctx) {
     load.check();
     if (ctx.kind === 'raid' && !raidBattleContextValid(ctx))
       throw new Error('도전 상태가 바뀌었어요. 다시 편성해 주세요.');
+    load.phaseText('이펙트 준비 중');
+    await load.wait(
+      typeof GGMVFXArt !== 'undefined' && GGMVFXArt.prebakeBattle
+        ? GGMVFXArt.prebakeBattle(squad, s.enemies, {
+            signal: load.signal,
+            onProgress: (d, n) => load.phaseText(`이펙트 준비 중 · ${d}/${n}`)
+          })
+        : Promise.resolve()
+    );
+    load.check();
     load.phaseText('전투 화면 준비 중');
     await load.frame();
     await load.minimum();

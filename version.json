@@ -1,17 +1,19 @@
 {
-  "build": "2026.12.15.7",
+  "build": "2026.12.17.3",
   "notes": [
-    "스킬 최적화",
-    "앱단 검열 제거(글AI 검열은 그대로)"
+    "스킬 개선",
+    "스테이지 생성 개선",
+    "스토리 생성 지침 개선",
+    "버그수정"
   ],
   "notice": null,
   "html": "www/index.html",
-  "sha256": "8be12389e00ad92f64ee9a451970223954d77ce832964c0983c682b8823e8dff",
+  "sha256": "4703d9f526b53a59e6f60bb7157a4d75994d64ced1cd16931252b62be4bbb071",
   "apk": {
     "url": "https://github.com/jjhk0803/gacha-game-maker/releases/latest",
-    "build": "2026.12.15.7",
+    "build": "2026.12.17.3",
     "minShell": "2026.11.13.3"
   },
   "feedback": "",
-  "at": "2026-12-15T15:32:10.938041Z"
+  "at": "2026-12-17T07:39:41.745717Z"
 }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <script>
 (function(){
-  var BUILT='2026.12.17.3'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
+  var BUILT='2026.12.17.4'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
   function vc(a,b){a=String(a||'').split(/\D+/).map(Number);b=String(b||'').split(/\D+/).map(Number);for(var i=0;i<Math.max(a.length,b.length);i++){var x=a[i]||0,y=b[i]||0;if(x!==y)return x<y?-1:1;}return 0;}
   if(window.__LIVE__) return;
   if(window.indexedDB){window.__STORAGE_SHELL__=BUILT;return;}
@@ -4959,6 +4959,21 @@ em.num {
   overflow-wrap: anywhere;
   max-height: 4.5em;
   overflow: auto;
+}
+
+#pc-media-state {
+  position: fixed;
+  bottom: calc(72px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 94vw;
+  width: max-content;
+  z-index: 75;
+  white-space: normal;
+  background: #432614;
+  color: #fff1c5;
+  border: 1px solid #ffbd63;
+  font-size: 0.78rem;
 }
 /* ===== 2026.10.06.9 : lobby / nav / char screen / pickup / shops ===== */
 /* cut tool */
@@ -54319,6 +54334,14 @@ document.addEventListener('click', e => {
       await open();
       await tx(['staging'], 'readwrite', t => t.objectStore('staging').put(record, id));
     }
+    // A streamed PC import may have thousands of small references, but no image bytes.
+    async function stageBatch(prefix, rows) {
+      await open();
+      await tx(['staging'], 'readwrite', t => {
+        const store = t.objectStore('staging');
+        for (const row of rows) store.put(row, prefix + row.key);
+      });
+    }
     async function stageGet(id) {
       await open();
       return new Promise((resolve, reject) => {
@@ -54452,6 +54475,7 @@ document.addEventListener('click', e => {
       clear,
       stage,
       stageGet,
+      stageBatch,
       discard,
       commitImport,
       get durable() {
@@ -55164,7 +55188,10 @@ function setPCS(o) {
   try {
     if (o) appStorage.setItem('ggm-pc', JSON.stringify(o));
     else appStorage.removeItem('ggm-pc');
-  } catch (e) {}
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 function parsePcLink(s) {
   try {
@@ -55326,6 +55353,7 @@ async function http(
   if (
     pc &&
     tgt &&
+    !headers['X-GGM-Key'] &&
     !direct &&
     tgt.origin !== pc.base &&
     (!IS_NATIVE || isLocalHost(tgt.hostname)) &&
@@ -55347,6 +55375,7 @@ async function http(
   const init = {
     method,
     headers: h,
+    ...(headers['X-GGM-Key'] ? { cache: 'no-store', redirect: 'error' } : {}),
     body: body == null ? undefined : form ? new URLSearchParams(body).toString() : JSON.stringify(body)
   };
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -55376,7 +55405,7 @@ async function http(
       )
     : null;
   try {
-    const PX = webProxy();
+    const PX = headers['X-GGM-Key'] ? '' : webProxy();
     let host = '';
     try {
       host = new URL(url).host;
@@ -56640,7 +56669,7 @@ function choosePresetPreview(c, id, kind, draft = inDraftPresetPicker()) {
       if (action !== 'select') return;
       view.dataset.saving = '1';
       try {
-        const response = await fetch(src);
+        const response = await fetch(await PcMedia.resolve(src));
         if (!response.ok) throw Error('이미지를 읽지 못했어요.');
         const blob = await response.blob(),
           thumb = await thumbData(blob);
@@ -57788,6 +57817,8 @@ function reconcileCharacterArt(characters = G.chars) {
       );
       if (G !== game || PJ().active !== project) return 0;
       apply(game, new Set());
+      for (const id of ids) PcMedia.invalidate(IMGNS + id);
+      PcMedia.changed('', null);
       for (const id of ids)
         if (imgCache[id]) {
           URL.revokeObjectURL(imgCache[id]);
@@ -59198,7 +59229,8 @@ function naiErr(e, label) {
   };
   return m[e && e.code] || (label || '그림 생성 실패') + '. ' + ((e && e.message) || '');
 }
-function loadImg(src) {
+async function loadImg(src) {
+  if (src?.startsWith?.('data:') && src.includes('#ggmpc-')) src = await PcMedia.resolve(src);
   return new Promise((res, rej) => {
     const im = new Image();
     im.onload = () => res(im);
@@ -60027,7 +60059,7 @@ async function cutoutWhite(blob, o) {
   }
 }
 async function srcToBlob(src) {
-  return await (await fetch(src)).blob();
+  return await (await fetch(await PcMedia.resolve(src))).blob();
 }
 /* ---- ComfyUI (local / remote server) ---- */
 function imgProvider() {
@@ -64089,6 +64121,522 @@ async function switchProject(id) {
 }
 /* /STORAGE_INTEGRATION_MODULE */
 
+/* PC 이미지 참조는 원본 Blob과 같은 키에 저장한다. 교체·삭제·가져오기는 기존 img 트랜잭션을 사용한다. */
+const PcMedia = (() => {
+  const reads = new Map(),
+    inflight = new Map(),
+    urls = new Map(),
+    uploads = new Map(),
+    queue = [];
+  let active = 0,
+    used = 0,
+    timer,
+    observer,
+    view,
+    reconnecting = false,
+    failure = '',
+    changes = 0;
+  const limit = 64 * 1024 * 1024;
+  function stream(pc = PCS()) {
+    if (!pc) return false;
+    if (pc.mediaMode === 'local') return false;
+    if (pc.mediaMode === 'stream') return true;
+    return (
+      !window.Capacitor && /^([a-z0-9-]+\.)+trycloudflare\.com$/i.test(location.hostname) && location.origin === pc.base
+    );
+  }
+  function same(pc) {
+    const now = PCS();
+    if (!pc || !now || now.base !== pc.base || now.key !== pc.key) throw Error('PC 서버 연결이 바뀌었어요.');
+  }
+  function server(pc) {
+    if (!pc) throw Error('원본 이미지를 받으려면 PC 서버를 연결해 주세요.');
+    return sha256js(new TextEncoder().encode('pc-media:' + pc.key));
+  }
+  function verify(ref, pc) {
+    if (ref.pcBlob && (ref.server !== server(pc) || !valid(ref.pcBlob)))
+      throw Error('원본 이미지가 있는 PC 서버에 다시 연결해 주세요.');
+  }
+  function valid(h) {
+    return typeof h === 'string' && /^[a-f0-9]{64}$/.test(h);
+  }
+  function status(msg) {
+    failure = msg;
+    let el = document.getElementById('pc-media-state');
+    if (!msg) {
+      el?.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement('button');
+      el.id = 'pc-media-state';
+      el.className = 'btn sm';
+      el.dataset.act = 'pcmediaretry';
+      document.body.append(el);
+    }
+    el.textContent = msg;
+  }
+  function offline() {
+    if (stream()) status('PC 연결 확인 필요 · 기기 기록 유지 · 다시 연결');
+  }
+  function schedule(fn) {
+    return new Promise((resolve, reject) => {
+      queue.push(() => {
+        active++;
+        Promise.resolve()
+          .then(fn)
+          .then(resolve, reject)
+          .finally(() => {
+            active--;
+            queue.shift()?.();
+          });
+      });
+      if (active < 4) queue.shift()();
+    });
+  }
+  function get(k) {
+    if (!stream()) return idbRaw(k).then(read);
+    if (!reads.has(k)) {
+      const task = idbRaw(k)
+        .then(read)
+        .finally(() => {
+          if (reads.get(k) === task) reads.delete(k);
+        });
+      reads.set(k, task);
+    }
+    return reads.get(k);
+  }
+  async function read(ref, target) {
+    if (!ref?.pcBlob) return ref;
+    const pc = PCS();
+    verify(ref, pc);
+    if (target) verify(ref, target);
+    const h = ref.pcBlob,
+      key = (target?.base || pc.base) + ':' + ref.server + ':' + h;
+    if (!inflight.has(key)) {
+      const job = schedule(async () => {
+        same(pc);
+        const r = await pcApi('/api/store/blob/' + h, { binary: true, timeout: 30000, connection: target });
+        same(pc);
+        if (!r?.bytes || (await shaHex(r.bytes)) !== h) throw Error('PC 이미지 해시 검증 실패');
+        return r.bytes;
+      })
+        .catch(e => {
+          offline();
+          throw e;
+        })
+        .finally(() => inflight.delete(key));
+      inflight.set(key, job);
+    }
+    return new Blob([await inflight.get(key)], { type: ref.type });
+  }
+  function validateState(S) {
+    const pj = JSON.parse(S.ls[PJKEY] || 'null');
+    if (!Array.isArray(pj?.list)) throw Error('PC 게임 목록을 확인해 주세요.');
+    for (const p of pj.list) {
+      const raw = S.ls[pjKey(p.id)];
+      if (!raw) throw Error('PC 게임 자료가 누락됐어요.');
+      const ns = p.id === 'main' ? '' : p.id + '::';
+      for (const o of imgObjsOf(JSON.parse(raw)))
+        if (o.img?.idb && !valid(S.bin[ns + o.id])) throw Error('PC 원본 이미지 목록 누락 · ' + o.id);
+    }
+  }
+  async function stage(S, prefix, pc) {
+    if (!appStorage.durable || !S.ls || !S.bin || typeof S.bin !== 'object' || Array.isArray(S.bin))
+      throw Error('PC 자료 목록을 확인하지 못했어요.');
+    validateState(S);
+    const inventory = await pcApi('/api/store/list'),
+      have = new Set(inventory.blobs),
+      id = server(pc),
+      idx = syIdx();
+    const entries = Object.entries(S.bin);
+    for (const [k, h] of entries)
+      if (!valid(h) || !have.has(h) || !k || ['__proto__', 'constructor', 'prototype'].includes(k))
+        throw Error('PC 원본이 없거나 해시가 잘못됐어요: ' + k);
+    const keys = new Set(await idbKeys()),
+      refs = [];
+    await ghUploadPool(entries, async ([k, h]) => {
+      const type = S.types?.[k] || '';
+      const local = keys.has(k) ? await idbRaw(k) : null;
+      if (local instanceof Blob) {
+        // 이미 기기에 있는 파일을 원격 참조로 강등하지 않는다.
+        if ((await shaHex(await local.arrayBuffer())) === h) {
+          idx[k] = { hash: h, size: local.size };
+          return;
+        }
+        const blob = await read({ server: id, pcBlob: h, type });
+        await appStorage.stage(prefix + k, { key: k, global: true, blob });
+        idx[k] = { hash: h, size: blob.size };
+        return;
+      }
+      const size = Number(inventory.sizes?.[h]) || 0;
+      refs.push({ key: k, global: true, blob: { pcBlob: h, server: id, type, size } });
+      delete idx[k];
+    });
+    for (let i = 0; i < refs.length; i += 256) {
+      same(pc);
+      await appStorage.stageBatch(prefix, refs.slice(i, i + 256));
+      syBar('PC 이미지 목록 저장 중 · ' + Math.min(i + 256, refs.length) + '/' + refs.length);
+    }
+    same(pc);
+    return idx;
+  }
+  async function materialize(pc, target = pc) {
+    if (!pc || !appStorage.durable) return;
+    if (PCJOB) throw Error('PC 동기화가 끝난 뒤 다시 시도해 주세요.');
+    PCJOB = true;
+    const prefix = 'pc-local-' + uid() + '::',
+      game = G,
+      start = changes;
+    try {
+      await flush();
+      const keys = await idbKeys();
+      let count = 0;
+      for (const k of keys) {
+        const ref = await idbRaw(k);
+        if (!ref?.pcBlob) continue;
+        syBar('PC 원본을 기기에 저장 중 · ' + ++count);
+        const blob = await read(ref, target);
+        await appStorage.stage(prefix + k, { key: k, global: true, blob });
+      }
+      same(pc);
+      if (game !== G || changes !== start) throw Error('저장 중 게임 또는 이미지가 변경됐어요.');
+      if (count) await appStorage.commitRecords({ [LKEY]: appStorage.getItem(LKEY) }, prefix);
+    } finally {
+      PCJOB = false;
+      syBar('');
+      await appStorage.discard(prefix);
+    }
+  }
+  async function upload(h, b, pc) {
+    same(pc);
+    const id = server(pc) + h;
+    if (!uploads.has(id)) {
+      const task = (async () => {
+        const content = bytesToB64(new Uint8Array(await b.arrayBuffer()));
+        same(pc);
+        const ack = await pcApi('/api/store/blob/' + h, { method: 'POST', body: { content } });
+        if (ack?.ok !== true) throw Error('PC 자료 저장 완료를 확인하지 못했습니다');
+      })().finally(() => uploads.delete(id));
+      uploads.set(id, task);
+    }
+    return uploads.get(id);
+  }
+  function changed(k, b) {
+    changes++;
+    const pc = PCS();
+    if (
+      !stream(pc) ||
+      String(k).startsWith('v_') ||
+      String(k).startsWith('draft') ||
+      String(k).startsWith('preset-preview:') ||
+      b?.type?.startsWith('audio/')
+    )
+      return;
+    pc.mediaPending = true;
+    if (!setPCS(pc)) status('동기화 상태 저장 실패 · 저장 공간을 확인해 주세요');
+    if (b instanceof Blob)
+      void schedule(async () => {
+        const h = await shaHex(await b.arrayBuffer());
+        await upload(h, b, pc);
+      }).catch(() => {
+        if (PCS()?.key === pc.key) status('PC 이미지 미동기화 · 다시 연결');
+      });
+    clearTimeout(timer);
+    if (pc.auto !== false) timer = setTimeout(() => void syncPending(), 1800);
+    else status('PC 미동기화 · 저장 설정 열기');
+  }
+  async function syncPending() {
+    const pc = PCS();
+    if (!stream(pc) || pc.auto === false || !pc.mediaPending || LK.locked || window.__NOFLUSH || window.__BOOTSYNC)
+      return;
+    if (PCJOB || GENERATION_TASK || BACKUP_BUSY || NEW_GAME_SOURCE) {
+      clearTimeout(timer);
+      timer = setTimeout(() => void syncPending(), 3000);
+      return;
+    }
+    await pcPush(true);
+  }
+  async function reconnect(manual = false) {
+    const pc = PCS();
+    if (!stream(pc) || reconnecting || PCJOB || window.__NOFLUSH || window.__BOOTSYNC) return;
+    reconnecting = true;
+    try {
+      const state = await pcApi('/api/store/state', { ok404: true });
+      same(pc);
+      if (state?.at > (pc.last || 0)) {
+        status('PC와 기기 기록 확인 필요 · 저장 방식 선택');
+        if (manual) openPcSet();
+        return;
+      }
+      status('');
+      retryImages();
+      if (pc.auto === false) {
+        if (pc.mediaPending) status('PC 미동기화 · 저장 설정 열기');
+        if (manual) openPcSet();
+        return;
+      }
+      if (
+        !LK.locked &&
+        !GENERATION_TASK &&
+        !NEW_GAME_SOURCE &&
+        !BACKUP_BUSY &&
+        !window.__NOFLUSH &&
+        (pc.mediaPending || G.prog.savedAt > pc.localAt)
+      )
+        await pcPush(true);
+    } catch {
+      offline();
+    } finally {
+      reconnecting = false;
+    }
+  }
+  function start() {
+    if (!window.MutationObserver) return;
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', () => void reconnect());
+    setInterval(() => {
+      if (stream() && !document.hidden && (failure || PCS()?.mediaPending) && PCS()?.auto !== false) void reconnect();
+    }, 30000);
+    if (stream()) {
+      watch();
+      if (PCS().mediaPending) status('PC 미동기화 · 다시 연결');
+    }
+  }
+  // 자리표시자는 인증 정보나 파일 경로를 포함하지 않는다. 화면 근처의 요소만 교체한다.
+  const base = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7#ggmpc-';
+  const pattern = /ggmpc-([a-zA-Z0-9%_.~-]+)/g;
+  function src(id) {
+    const cached = Object.hasOwn(imgCache, id) && imgCache[id];
+    if (cached) {
+      const ent = urls.get(id);
+      if (ent) {
+        urls.delete(id);
+        urls.set(id, ent);
+      }
+      return cached;
+    }
+    if (!stream() || !id) return null;
+    watch();
+    return base + encodeURIComponent(id).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+  }
+  function cache(id, b) {
+    const old = urls.get(id);
+    if (old) {
+      used -= old.size;
+      urls.delete(id);
+    }
+    const url = URL.createObjectURL(b);
+    imgCache[id] = url;
+    if (stream()) {
+      urls.set(id, { url, size: b.size });
+      used += b.size;
+      while (used > limit && urls.size > 1) {
+        const [key, item] = urls.entries().next().value;
+        urls.delete(key);
+        used -= item.size;
+        if (imgCache[key] === item.url) delete imgCache[key];
+        URL.revokeObjectURL(item.url);
+      }
+    }
+    return url;
+  }
+  const resolving = new Map(),
+    revision = new Map();
+  function invalidate(k) {
+    reads.delete(k);
+    if (!k.startsWith(IMGNS)) return;
+    const id = k.slice(IMGNS.length);
+    revision.set(id, (revision.get(id) || 0) + 1);
+    resolving.delete(id);
+  }
+  async function resolve(src) {
+    if (typeof src !== 'string' || !src.startsWith(base)) return src;
+    const id = decodeURIComponent(src.slice(base.length));
+    if (!id || id.includes('::')) throw Error('이미지 ID를 확인해 주세요.');
+    if (Object.hasOwn(imgCache, id) && imgCache[id]) return imgCache[id];
+    if (!resolving.has(id)) {
+      const game = G,
+        rev = revision.get(id);
+      const job = idbGet(IMGNS + id)
+        .then(b => {
+          if (!b || game !== G || revision.get(id) !== rev) throw Error('이미지가 변경되었거나 없어요.');
+          return imgCache[id] || cache(id, b);
+        })
+        .finally(() => {
+          if (resolving.get(id) === job) resolving.delete(id);
+        });
+      resolving.set(id, job);
+    }
+    return resolving.get(id);
+  }
+  const selector = '[src*="#ggmpc-"],[style*="#ggmpc-"]';
+  async function fill(el) {
+    if (!el.isConnected) return;
+    for (const key of ['src', 'style']) {
+      const before = el.getAttribute(key);
+      if (!before?.includes(base)) continue;
+      let after = before;
+      for (const match of before.matchAll(pattern)) {
+        const token = base + match[1];
+        try {
+          after = after.split(token).join(await resolve(token));
+        } catch {
+          return;
+        }
+      }
+      if (el.isConnected && after !== before && el.getAttribute(key) === before) el.setAttribute(key, after);
+    }
+  }
+  function scan(el) {
+    if (!el?.querySelectorAll) return;
+    const scheduleEl = x => (view ? view.observe(x) : void fill(x));
+    if (el.matches?.(selector)) scheduleEl(el);
+    el.querySelectorAll(selector).forEach(scheduleEl);
+  }
+  function watch() {
+    if (observer || !window.MutationObserver) return;
+    if (window.IntersectionObserver)
+      view = new IntersectionObserver(
+        entries => {
+          for (const e of entries)
+            if (e.isIntersecting) {
+              view.unobserve(e.target);
+              void fill(e.target);
+            }
+        },
+        { rootMargin: '320px 0px' }
+      );
+    observer = new MutationObserver(list => {
+      if (!stream()) {
+        observer.disconnect();
+        view?.disconnect();
+        observer = null;
+        view = null;
+        return;
+      }
+      for (const m of list) {
+        if (m.type === 'attributes') {
+          if (m.target.getAttribute(m.attributeName)?.includes(base))
+            view ? view.observe(m.target) : void fill(m.target);
+        } else {
+          for (const el of m.addedNodes) scan(el);
+          if (view)
+            for (const el of m.removedNodes) {
+              if (el.nodeType !== 1) continue;
+              view.unobserve(el);
+              el.querySelectorAll(selector).forEach(x => view.unobserve(x));
+            }
+        }
+      }
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['src', 'style']
+    });
+    scan(document);
+  }
+  function retryImages() {
+    scan(document);
+    for (const img of document.querySelectorAll('img[data-thumb-src*="#ggmpc-"]')) {
+      if (img.src === THUMB_BLANK || img.src.startsWith(base)) delete img.dataset.thumbDone;
+    }
+    thumbHydrate();
+  }
+  async function warm(records) {
+    if (!stream()) return;
+    await Promise.all(
+      [...new Set(records)].map(async o => {
+        if (o?.img?.idb) await resolve(src(o.id)).catch(() => {});
+      })
+    );
+  }
+  function cast(c) {
+    if (!c) return [];
+    const sk = skinOf(c);
+    return [
+      c,
+      c.upper,
+      c.pose,
+      c.illust,
+      c.scg,
+      sk,
+      sk?.upper,
+      sk?.illust,
+      sk?.scg,
+      ...Object.values(c.skillIcons || {})
+    ];
+  }
+  async function battle(units, bg, load) {
+    if (!stream()) return;
+    const records = [G.lib.find(x => x.name === bg)];
+    for (const u of units) {
+      const c = G.chars.find(x => x.id === u.id || x.name === u.name) || u.c;
+      const foe = enemyLib(u.name);
+      records.push(...cast(c), foe, foe?.alias && G.lib.find(x => x.id === foe.alias));
+    }
+    load.phaseText('전투 이미지 준비 중');
+    await load.wait(warm(records));
+    load.check();
+  }
+  function story(lines, i) {
+    if (!stream()) return;
+    const records = [];
+    for (const l of lines.slice(i, i + 12)) {
+      if (['CG', 'cg', '배경'].includes(l.cmd)) records.push(G.lib.find(x => x.name === l.arg));
+      else if (l.type === 'place') records.push(G.lib.find(x => x.name === l.text));
+      else if (l.type === 'say') {
+        const c = findSpeaker(l.who);
+        if (c) {
+          const sk = skinOf(c);
+          records.push(c, c.upper, sk, sk?.upper);
+        }
+      }
+      if (records.length >= 20) break;
+    }
+    void warm(records);
+  }
+  async function estimate(entries) {
+    if (!stream()) return '';
+    let bytes = 0,
+      unknown = false;
+    for (const item of entries) {
+      const ref = await idbRaw((item.global ? '' : IMGNS) + item.key);
+      if (!ref?.size) unknown = true;
+      else bytes += ref.size;
+    }
+    return ' · 예상 ' + ((bytes * 4) / 3 / 1048576).toFixed(1) + ' MiB' + (unknown ? ' 이상' : '');
+  }
+  return {
+    validateState,
+    stream,
+    stage,
+    start,
+    get,
+    verify,
+    same,
+    upload,
+    changed,
+    offline,
+    status,
+    reconnect,
+    materialize,
+    src,
+    cache,
+    resolve,
+    invalidate,
+    warm,
+    cast,
+    battle,
+    story,
+    estimate,
+    get changes() {
+      return changes;
+    }
+  };
+})();
 function writeKey(k, game = G) {
   const ref = id => DB.doc(BASE + '/' + id);
   const put = (pre, arr, id, doc) => {
@@ -64146,6 +64694,8 @@ function idbOpen() {
 }
 async function idbPut(k, v) {
   await appStorage.mediaWrite(k, v, LKEY);
+  PcMedia.invalidate(k);
+  PcMedia.changed(k, v);
   try {
     const ix = JSON.parse(appStorage.getItem('ggm-sync-idx') || '{}');
     if (ix[k]) {
@@ -64163,7 +64713,9 @@ async function idbKeys() {
   });
 }
 async function idbDel(k) {
-  return appStorage.mediaWrite(k, null, LKEY);
+  await appStorage.mediaWrite(k, null, LKEY);
+  PcMedia.invalidate(k);
+  PcMedia.changed(k, null);
 }
 async function voiceStats() {
   let n = 0,
@@ -64180,6 +64732,9 @@ async function voiceStats() {
   return { n, mb: (b / 1048576).toFixed(1) };
 }
 async function idbGet(k) {
+  return PcMedia.get(k);
+}
+async function idbRaw(k) {
   const d = await idbOpen();
   return new Promise((res, rej) => {
     const t = d.transaction('img');
@@ -64238,13 +64793,20 @@ const pendingImageReads = new WeakMap();
 async function loadStoredImage(o) {
   if (!o?.img?.idb || imgCache[o.id]) return false;
   if (pendingImageReads.has(o)) return pendingImageReads.get(o);
+  if (PcMedia.stream()) {
+    try {
+      return !!(await PcMedia.resolve(PcMedia.src(o.id)));
+    } catch {
+      return false;
+    }
+  }
   const game = G,
     image = o.img;
   const read = (async () => {
     try {
       const b = await idbGetNS(o.id);
       if (!b || G !== game || o.img !== image || imgCache[o.id]) return false;
-      imgCache[o.id] = URL.createObjectURL(b);
+      PcMedia.cache(o.id, b);
       return true;
     } catch {
       return false;
@@ -64258,6 +64820,10 @@ async function loadStoredImage(o) {
   }
 }
 async function loadIdbImages(initial = false) {
+  if (PcMedia.stream()) {
+    if (!initial) render();
+    return;
+  }
   const game = G;
   let ch = false;
   for (const o of allImgObjs()) {
@@ -64286,7 +64852,7 @@ function imgSrcRaw(o) {
   }
   if (!o || !o.img) return null;
   if (o.img.asset) return null;
-  if (o.img.idb) return imgCache[o.id] || null;
+  if (o.img.idb) return PcMedia.src(o.id);
   return null;
 }
 const SKP = { upper: '상반신', illust: '일러스트', lbcg: '돌파 CG' };
@@ -64514,7 +65080,7 @@ async function storeImage(o, blob, prefix, { keepEnemyArtStyle = false } = {}) {
   } else {
     await idbPut(IMGNS + o.id, blob);
     if (imgCache[o.id]) URL.revokeObjectURL(imgCache[o.id]);
-    imgCache[o.id] = URL.createObjectURL(blob);
+    PcMedia.cache(o.id, blob);
     o.img = { idb: true };
   }
   if (o.kind === 'enemy') {
@@ -64625,6 +65191,8 @@ async function confirmGameImageReset(button) {
     const ids = clearGameImageRecords(next);
     if (PH?.pendImg?.startsWith('chat_')) ids.add(PH.pendImg);
     await appStorage.commitGameImageReset(LKEY, JSON.stringify(next), IMGNS, ids);
+    for (const id of ids) PcMedia.invalidate(IMGNS + id);
+    PcMedia.changed('', null);
     clearGameImageRecords(game);
     for (const cache of [imgCache, chatImgCache]) {
       for (const key of Object.keys(cache)) {
@@ -66660,7 +67228,14 @@ function pixSprite(c) {
       }
     };
     im.onerror = () => res(null);
-    im.src = src;
+    if (src.includes('#ggmpc-'))
+      PcMedia.resolve(src).then(
+        url => {
+          im.src = url;
+        },
+        () => res(null)
+      );
+    else im.src = src;
   });
   return PIX[key];
 }
@@ -67252,6 +67827,10 @@ async function cbStart(kind) {
     load.check();
     if (RG().run !== run) throw Error('탐험 상태가 바뀌었어요. 다시 진입해 주세요.');
     const en = rgEnemies({ k: run.k, floor: rgEq(run, kind) }, kind);
+    if (PcMedia.stream()) {
+      await PcMedia.battle([...run.squad.map(charById).filter(Boolean), ...en], null, load);
+      if (RG().run !== run) throw Error('탐험 상태가 바뀌었어요.');
+    }
     const units = rgUnits(run, run.squad),
       L = units[0];
     L.maxhp = Math.round(L.maxhp * 2.2);
@@ -70933,7 +71512,7 @@ const THUMB_CACHE = new Map(),
 // 원본 src를 썸네일 자리로 바꾼 img 마크업(src는 빈 그림, 보일 때 채운다).
 function thumbMarkup(html) {
   return String(html || '').replace(/<img\b([^>]*?)\ssrc="([^"]*)"/g, (all, attrs, src) =>
-    src && !src.startsWith('data:')
+    src && (!src.startsWith('data:') || src.includes('#ggmpc-'))
       ? `<img${attrs} src="${THUMB_CACHE.get(thumbUnescape(src)) || THUMB_BLANK}" data-thumb-src="${src}"`
       : all
   );
@@ -70994,7 +71573,13 @@ async function thumbFill(img) {
   const src = img?.dataset?.thumbSrc;
   if (!src || img.dataset.thumbDone === src) return;
   img.dataset.thumbDone = src;
-  const url = await thumbMake(thumbUnescape(src));
+  let url;
+  try {
+    url = await thumbMake(await PcMedia.resolve(thumbUnescape(src)));
+  } catch {
+    if (img.dataset.thumbSrc === src) delete img.dataset.thumbDone;
+    return;
+  }
   // 기다리는 동안 다른 그림으로 바뀌었으면 건드리지 않는다.
   if (img.dataset.thumbSrc === src) img.src = url;
 }
@@ -84945,7 +85530,11 @@ async function lkSave(onlyChanged) {
   const m = LKMODE();
   if (m === 'pc') {
     const pc = PCS();
-    if (!onlyChanged || (G.prog.savedAt || 0) > (pc.localAt || 0) + 1000) {
+    if (
+      !onlyChanged ||
+      pc.mediaPending ||
+      (G.prog.savedAt || 0) > (pc.localAt || 0) + (PcMedia.stream(pc) ? 0 : 1000)
+    ) {
       if ((await pcPush(true)) !== true) throw Error('PC 저장에 실패하여 기기를 넘기지 않았습니다');
     }
   } else if (m === 'gh') {
@@ -84973,6 +85562,14 @@ async function lkNewer() {
 async function lkPullIfNewer() {
   try {
     if (!(await lkNewer())) return false;
+    if (
+      LKMODE() === 'pc' &&
+      PcMedia.stream() &&
+      (PCS().mediaPending || (PCS().last && G.prog.savedAt > PCS().localAt))
+    ) {
+      PcMedia.status('PC와 기기 기록 확인 필요 · 저장 방식 선택');
+      return false;
+    }
     toast('다른 기기에서 하던 게임을 받아 올게요');
     const ok = LKMODE() === 'pc' ? await pcPull() : await syPull();
     if (!ok) throw Error(PULLERR || '최신 진행을 받지 못했습니다');
@@ -85011,6 +85608,7 @@ async function lkTick() {
       lkLock({ name: l.want.name }, 'gave');
     }
   } catch (e) {
+    if (LKMODE() === 'pc') PcMedia.offline();
     if (LK.locked) lkLock({ name: '다른 기기' }, 'savefailed');
     toast(e.message || '기기 전환을 완료하지 못했습니다');
   } finally {
@@ -85203,12 +85801,20 @@ async function bootSync() {
         );
       })
     ]);
-    if (S === TO) return false;
+    if (S === TO) {
+      if (mode === 'pc' && !skip) PcMedia.offline();
+      return false;
+    }
     const cfg = mode === 'pc' ? PCS() : SY(),
       mine = !!(S && S.devId && S.devId === devId()),
-      unpushed = (G.prog.savedAt || 0) > (cfg.localAt || 0) + 5000 && !!cfg.last;
+      unpushed =
+        cfg.mediaPending ||
+        ((G.prog.savedAt || 0) > (cfg.localAt || 0) + (mode === 'pc' && PcMedia.stream(cfg) ? 0 : 5000) && !!cfg.last);
     if (S && S.at > (cfg.last || 0) && !mine) {
-      if (unpushed) return false; // 이 기기에도 안 올린 진행이 있으면 물어봐요(아래 확인 창)
+      if (unpushed) {
+        if (mode === 'pc' && PcMedia.stream()) PcMedia.status('PC와 기기 기록 확인 필요 · 저장 방식 선택');
+        return false;
+      } // 이 기기에도 안 올린 진행이 있으면 물어봐요(아래 확인 창)
       if (!bootPullOk()) {
         setTimeout(() => openPullFail(mode, 'loop'), 800);
         return false;
@@ -85230,6 +85836,7 @@ async function bootSync() {
     }
     if (!S && mode === 'pc' && P().seenOpening) setTimeout(() => pcPush(true), 3000);
   } catch (e) {
+    if (mode === 'pc') PcMedia.offline();
     setTimeout(
       () =>
         toast(
@@ -85339,7 +85946,7 @@ function freshGame() {
 let PCWARNED = false;
 /* ===== PC 서버 (내 컴퓨터에 저장 · 휴대폰으로 접속) ===== */
 async function pcApi(path, opt) {
-  const pc = PCS();
+  const pc = opt?.connection || PCS();
   if (!pc) throw { code: 'network', message: 'PC 서버가 연결돼 있지 않아요' };
   opt = opt || {};
   const r = await http(pc.base + path, {
@@ -85360,17 +85967,28 @@ async function pcApi(path, opt) {
   }
 }
 let PCJOB = false;
-async function pcPush(silent, force) {
+async function pcPush(silent, force, confirmedAt) {
   if (PCJOB || !PCS()) return;
   PCJOB = true;
+  const connection = PCS(),
+    game = G,
+    version = PcMedia.changes;
   try {
     if (!silent) syBar('PC에 저장하는 중…');
     await flush();
     const S0 = await pcApi('/api/store/state', { ok404: true }),
       pc0 = PCS(),
-      other = !!(S0 && S0.at > (pc0.last || 0) + 1000 && (S0.devId ? S0.devId !== devId() : S0.device !== syDevice()));
+      other = !!(
+        S0 &&
+        S0.at > (pc0.last || 0) &&
+        (PcMedia.stream(pc0) || (S0.devId ? S0.devId !== devId() : S0.device !== syDevice()))
+      );
+    PcMedia.same(connection);
+    if (confirmedAt !== undefined && confirmedAt !== (S0?.at || 0))
+      throw Error('확인 뒤 PC 기록이 바뀌었어요. 다시 확인해 주세요.');
     if (S0 && !force && (other || freshGame())) {
       if (silent) {
+        if (PcMedia.stream(pc0)) PcMedia.status('PC와 기기 기록 확인 필요 · 저장 방식 선택');
         if (!PCWARNED) {
           PCWARNED = true;
           toast(
@@ -85384,7 +86002,7 @@ async function pcPush(silent, force) {
       PCJOB = false;
       syBar('');
       openModal(
-        `${head(other ? 'PC에 더 새 진행이 있어요' : 'PC의 저장을 덮어쓸까요?')}<p>${other ? `<b>${esc(S0.device || '다른 기기')}</b> · ${esc(new Date(S0.at).toLocaleString())}에 저장한 진행이 PC에 있어요. 이 기기의 게임으로 올리면 그 진행을 덮어써요.` : '이 기기의 게임은 아직 시작하지 않은 샘플 게임이에요. 올리면 PC에 저장된 게임을 덮어써요.'}</p><div class="row" style="margin-top:12px"><button class="btn" data-act="pcpullgo">PC의 게임 받기</button><button class="btn ghost" data-act="pcpushf">그래도 올리기</button></div>`
+        `${head(other ? 'PC에 더 새 진행이 있어요' : 'PC의 저장을 덮어쓸까요?')}<p>${other ? `<b>${esc(S0.device || '다른 기기')}</b> · ${esc(new Date(S0.at).toLocaleString())}에 저장한 진행이 PC에 있어요. 이 기기의 게임으로 올리면 그 진행을 덮어써요.` : '이 기기의 게임은 아직 시작하지 않은 샘플 게임이에요. 올리면 PC에 저장된 게임을 덮어써요.'}</p><div class="row" style="margin-top:12px"><button class="btn" data-act="pcpullgo">PC의 게임 받기</button><button class="btn ghost" data-act="pcpushf" data-at="${Number(S0.at) || 0}">그래도 올리기</button></div>`
       );
       return;
     }
@@ -85394,26 +86012,31 @@ async function pcPush(silent, force) {
       bin = {},
       types = {};
     for (const k of keys) {
-      const b = await idbGet(k);
-      if (!b || !(b instanceof Blob)) continue;
+      const b = await idbRaw(k);
+      if (b?.pcBlob) {
+        PcMedia.verify(b, connection);
+        if (!have.has(b.pcBlob)) throw Error('PC 이미지가 누락되어 저장을 중단했어요.');
+        bin[k] = b.pcBlob;
+        types[k] = b.type;
+        continue;
+      }
+      if (!b || !(b instanceof Blob)) throw Error('저장 도중 자료가 변경됐어요. 다시 시도해 주세요.');
       types[k] = b.type || '';
       const ent = idx[k];
       let h;
-      if (ent && ent.size === b.size && ent.hash) h = ent.hash;
+      if (!PcMedia.stream(connection) && ent && ent.size === b.size && ent.hash) h = ent.hash;
       else {
         h = await shaHex(await b.arrayBuffer());
         idx[k] = { hash: h, size: b.size };
       }
       bin[k] = h;
       if (!have.has(h)) {
-        const ack = await pcApi('/api/store/blob/' + h, {
-          method: 'POST',
-          body: { content: bytesToB64(new Uint8Array(await b.arrayBuffer())) }
-        });
-        if (ack?.ok !== true) throw Error('PC 자료 저장 완료를 확인하지 못했습니다');
+        await PcMedia.upload(h, b, connection);
         have.add(h);
       }
     }
+    PcMedia.same(connection);
+    if (game !== G || version !== PcMedia.changes) throw Error('저장 중 자료가 바뀌었어요. 다시 저장해 주세요.');
     saveSyIdx(idx);
     let ls = {};
     syLsKeys(true).forEach(k => {
@@ -85423,8 +86046,9 @@ async function pcPush(silent, force) {
     ls = lsHoldMerge(ls, S0 && S0.ls);
     const state = {
       v: 1,
-      at: Date.now(),
+      at: Math.max(Date.now(), Number(S0?.at || 0) + 1),
       baseAt: S0?.at || 0,
+      mediaRefs: 1,
       device: syDevice(),
       devId: devId(),
       build: APP_BUILD,
@@ -85432,17 +86056,36 @@ async function pcPush(silent, force) {
       bin,
       types
     };
+    if (PcMedia.stream(connection)) {
+      PcMedia.validateState(state);
+      await appStorage.assertCurrent(PJKEY);
+      await appStorage.assertCurrent(LKEY);
+      PcMedia.same(connection);
+      if (version !== PcMedia.changes || game !== G || appStorage.getItem(LKEY) !== ls[LKEY])
+        throw Error('저장 중 기록이 바뀌었어요. 다시 저장해 주세요.');
+    }
     const ack = await pcApi('/api/store/state', { method: 'POST', body: state });
     if (ack?.ok !== true) throw Error('PC 진행 저장 완료를 확인하지 못했습니다');
     const o = PCS();
+    PcMedia.same(connection);
     o.last = state.at;
-    o.localAt = G.prog.savedAt || Date.now();
+    o.localAt = JSON.parse(ls[LKEY] || 'null')?.prog?.savedAt || 0;
+    if (version === PcMedia.changes) {
+      delete o.mediaPending;
+      PcMedia.status('');
+    }
     delete o.restored;
-    setPCS(o);
+    if (!setPCS(o))
+      throw Error('PC에는 저장됐지만 이 기기의 동기화 상태를 저장하지 못했어요. 저장 공간을 확인해 주세요.');
     PCWARNED = false;
+    if (version !== PcMedia.changes || appStorage.getItem(LKEY) !== ls[LKEY]) {
+      if (PcMedia.stream(connection)) PcMedia.status('새 변경 사항 미동기화 · 재시도');
+      return false;
+    }
     if (!silent) toast('PC에 저장했어요');
     return true;
   } catch (e) {
+    if (PcMedia.stream(connection)) PcMedia.status('PC 미동기화 · 기기 기록 유지 · 재시도');
     if (!silent) toast('PC 저장 실패. ' + syErr(e));
   } finally {
     PCJOB = false;
@@ -85457,7 +86100,7 @@ async function syncStageMedia(S, load, prefix) {
     todo = [];
   for (const [k, h] of Object.entries(S.bin)) {
     if (!/^[a-f0-9]{64}$/i.test(h)) throw Error('자료 해시 정보가 올바르지 않습니다');
-    if (idx[k]?.hash !== h || !(await idbGet(k))) todo.push([k, h]);
+    if (idx[k]?.hash !== h || !((await idbRaw(k)) instanceof Blob)) todo.push([k, h]);
   }
   let n = 0;
   await ghUploadPool(todo, async ([k, h]) => {
@@ -85476,6 +86119,8 @@ async function pcPull(src) {
   PCJOB = true;
   PULLERR = '';
   PULLERR_QUOTA = false;
+  const connection = PCS(),
+    version = PcMedia.changes;
   const prefix = 'sync-pc-' + uid() + '::',
     source = G,
     project = PJ().active,
@@ -85484,28 +86129,35 @@ async function pcPull(src) {
   try {
     syBar('PC에서 받는 중…');
     await flush();
+    const revision = saveRevision;
     const S = (src && src.state) || (await pcApi('/api/store/state', { ok404: true }));
     if (!S) throw Error('PC에 아직 저장된 게임이 없어요');
-    const idx = await syncStageMedia(
-      S,
-      async (k, h) => {
-        let error;
-        for (let t = 0; t < 3; t++) {
-          try {
-            const r = await pcApi('/api/store/blob/' + h, { binary: true, timeout: 60000 });
-            if (r?.bytes) return r.bytes;
-            throw Error('빈 자료 응답');
-          } catch (e) {
-            error = e;
-            if (e?.code === 'bad_key') throw e;
-            if (t < 2) await wait(1500 * (t + 1));
-          }
-        }
-        throw error;
-      },
-      prefix
-    );
-    if (G !== source || PJ().active !== project) throw Error('작업 중 게임이 바뀌어 받기를 취소했습니다');
+    const idx = PcMedia.stream(connection)
+      ? await PcMedia.stage(S, prefix, connection)
+      : await syncStageMedia(
+          S,
+          async (k, h) => {
+            let error;
+            for (let t = 0; t < 3; t++) {
+              try {
+                const r = await pcApi('/api/store/blob/' + h, { binary: true, timeout: 60000 });
+                if (r?.bytes) return r.bytes;
+                throw Error('빈 자료 응답');
+              } catch (e) {
+                error = e;
+                if (e?.code === 'bad_key') throw e;
+                if (t < 2) await wait(1500 * (t + 1));
+              }
+            }
+            throw error;
+          },
+          prefix
+        );
+    PcMedia.same(connection);
+    if (PcMedia.stream(connection) && revision !== saveRevision)
+      throw Error('받는 중 기기 진행이 변경되어 덮어쓰지 않았어요.');
+    if (version !== PcMedia.changes || G !== source || PJ().active !== project)
+      throw Error('작업 중 게임이 바뀌어 받기를 취소했습니다');
     await flush();
     window.__NOFLUSH = true;
     clearTimeout(flushT);
@@ -85514,10 +86166,12 @@ async function pcPull(src) {
     dirty.clear();
     saveSyIdx(idx);
     const o = PCS();
+    delete o.mediaPending;
     o.last = src && src.restore ? src.cur || Date.now() : S.at;
     o.localAt = src && src.restore ? 0 : w.at;
     if (src && src.restore) o.restored = 1;
-    setPCS(o);
+    if (!setPCS(o))
+      throw Error('게임을 받았지만 이 기기의 동기화 상태를 저장하지 못했어요. 저장 공간을 확인해 주세요.');
     toast('PC의 게임을 받았어요. 다시 시작할게요');
     setTimeout(() => reloadGame(), 800);
     return true;
@@ -85553,7 +86207,7 @@ async function pcStart() {
       return;
     }
     if (pc.restored && S) {
-      pcPush(true, true);
+      pcPush(true, true, pc.last);
       return;
     } // 백업에서 되살린 게임은 PC에도 바로 다시 저장
     const other = S && (S.devId ? S.devId !== devId() : S.device !== syDevice());
@@ -85561,6 +86215,8 @@ async function pcStart() {
       S &&
       S.at > (pc.last || 0) &&
       other &&
+      !pc.mediaPending &&
+      !(PcMedia.stream(pc) && pc.last && G.prog.savedAt > pc.localAt) &&
       freshGame() &&
       !LK.locked &&
       !$('#modal').querySelector('[data-act=pcpullgo]')
@@ -85571,6 +86227,10 @@ async function pcStart() {
       return;
     }
     if (S && S.at > (pc.last || 0) && other) {
+      if (PcMedia.stream(pc) && pc.mediaPending) {
+        PcMedia.status('PC와 기기 기록 확인 필요 · 저장 방식 선택');
+        return;
+      }
       const show = () => {
         if (!$('#modal').hidden || (!$('#ov').hidden && !$('#ov').querySelector('.title')))
           return setTimeout(show, 2500);
@@ -85581,6 +86241,7 @@ async function pcStart() {
       show();
     }
   } catch (e) {
+    PcMedia.offline();
     toast('PC 서버에 연결하지 못했어요. PC에서 서버 창이 켜져 있는지 확인해 주세요');
   }
 }
@@ -85600,7 +86261,16 @@ function openPcSet(lost) {
     ${lost ? `<div class="panel" style="border-color:var(--gold);margin-bottom:10px"><b>PC 서버에 다시 연결해 주세요</b><p class="muted" style="margin:6px 0 0">이 주소는 PC 서버인데 연결 키가 없어서 이 기기의 빈 게임으로 열렸어요. PC 화면의 QR을 다시 찍거나, QR 주소(끝에 ?pc=… 가 붙은 주소)를 아래에 붙여 넣으면 PC에 저장된 게임을 받아 와요.${IS_IOS ? ' 아이폰은 홈 화면 앱과 Safari의 저장 공간이 따로라서, 홈 화면 아이콘으로 열면 이렇게 될 수 있어요.' : ''}</p></div>` : ''}
     <p class="muted">PC에서 <b>PC서버-시작.bat</b>을 켜면 QR이 떠요. 휴대폰으로 찍으면 연결되고, 게임이 PC에 저장돼요. 내 PC의 ComfyUI·Ollama 주소(127.0.0.1)도 그대로 쓸 수 있어요.</p>
     <label class="f" for="pc_link">PC 서버 주소 (QR 주소를 붙여 넣기)</label><input class="in" id="pc_link" value="${pc ? esc(pc.base + '/?pc=' + pc.key) : ''}" placeholder="https://xxxx.trycloudflare.com/?pc=...">
-    <label style="display:flex;gap:8px;margin-top:10px"><input type="checkbox" id="pc_auto" ${!pc || pc.auto !== false ? 'checked' : ''}><span>자동으로 PC에 저장 (앱을 나갈 때, 5분마다)</span></label>
+    <label class="f" for="pc_media">PC 서버 이미지 로딩 방식</label>
+    <select class="in" id="pc_media">${[
+      ['auto', '자동 (권장)'],
+      ['stream', '항상 실시간 로딩'],
+      ['local', '항상 기기에 저장']
+    ]
+      .map(([v, l]) => `<option value="${v}" ${(pc?.mediaMode || 'auto') === v ? 'selected' : ''}>${l}</option>`)
+      .join('')}</select>
+    <p class="muted">자동은 Cloudflare 임시 터널로 웹 접속할 때만 필요한 그림을 불러와요. 실시간 모드에서 새로 만든 파일은 PC로 바로 전송하고, 기기 저장으로 바꾸면 원본을 내려받아요. 이미 저장한 그림은 유지해요.</p>
+    <label style="display:flex;gap:8px;margin-top:10px"><input type="checkbox" id="pc_auto" ${!pc || pc.auto !== false ? 'checked' : ''}><span>자동으로 PC에 저장 (앱을 나갈 때, 2분마다)</span></label>
     <label style="display:flex;gap:8px;margin-top:6px"><input type="checkbox" id="pc_lock" ${!pc || pc.lock !== false ? 'checked' : ''}><span>한 번에 한 기기만 (다른 기기에서 하면 여기는 멈추고, 넘겨받을 때 진행을 이어받아요)</span></label>
     <label style="display:flex;gap:8px;margin-top:6px"><input type="checkbox" id="pc_pxoff" ${proxyOff() ? 'checked' : ''}><span>AI 요청은 PC를 거치지 않고 직접 보내기 <span class="muted" style="font-size:.78rem">(PC와 같은 기기에서 쓸 때 더 빨라요. 휴대폰에서 PC의 로컬 AI를 쓰거나 웹에서 막히는 서비스가 있으면 끄세요)</span></span></label>
     <div class="row" style="margin-top:12px"><button class="btn" data-act="pcsave">연결</button>${pc ? '<button class="btn ghost" data-act="pcoff">연결 해제</button>' : ''}</div>
@@ -86271,6 +86941,7 @@ async function pubUpload(notes, btn) {
       if (i % 10 === 0) st(`그림 확인 ${i}/${objs.length}`);
       const b = await idbGetNS(x.id);
       if (!b) {
+        if (PcMedia.stream() && x.img?.idb) throw Error('PC 원본을 받지 못해 게시를 중단했어요.');
         x.img = null;
         continue;
       }
@@ -91070,6 +91741,7 @@ function vnShow(L) {
   vnType(sub(L.text));
 }
 function vnPrefetch() {
+  PcMedia.story(S.lines, S.i);
   if (!SND().voiceStory) return;
   let n = 0;
   for (let k = S.i; k < S.lines.length && n < 2; k++) {
@@ -91593,6 +92265,7 @@ function battleLoadingGallery(state, host) {
     slot._item = item;
     try {
       let src = imgSrcRaw(item.object);
+      if (src?.includes('#ggmpc-')) src = null;
       if (!src && item.object.img?.idb) {
         const blob = await idbGetNS(item.object.id);
         if (!valid() || slot._request !== request || !eligible(item)) return;
@@ -91955,7 +92628,8 @@ function startBattle(chId, stId) {
   if (!s) return;
   startStage(s, { kind: ch.kind || 'main', ch });
 }
-async function bPrepareEffects(engine, load) {
+async function bPrepareEffects(engine, load, bg) {
+  if (PcMedia.stream()) await PcMedia.battle([...engine.allies, ...engine.enemies], bg, load);
   load.phaseText('이펙트 준비 중');
   await load.wait(
     typeof GGMVFXArt !== 'undefined' && GGMVFXArt.prebakeBattle
@@ -92105,7 +92779,7 @@ async function startStage(s, ctx) {
       maxTime: ctx.kind === 'raid' ? 60 : 119,
       practice: ctx.kind === 'practice'
     });
-    await bPrepareEffects(nextBattle.engine, load);
+    await bPrepareEffects(nextBattle.engine, load, stageBg(s) || '폐선로');
     load.phaseText('전투 화면 준비 중');
     await load.frame();
     await load.minimum();
@@ -92958,6 +93632,7 @@ const GACHA_FLIP_MS = 500,
   GACHA_FRONT_HOLD_MS = 220;
 const playGacha = noSkin(playGacha0);
 function playGacha0(res) {
+  if (PcMedia.stream()) void PcMedia.warm(res.flatMap(x => PcMedia.cast(x.c)));
   const supplyTotal = res.filter(x => x.c.item).reduce((n, x) => rewardSum(n, x.reward), {});
   const top = Math.max(...res.map(x => x.c.rarity)),
     fake = top === 3 && Math.random() < 0.5;
@@ -97037,6 +97712,9 @@ async function handleStorageAndSharingAction(a, t, id, p, e) {
       toast('연동을 해제했어요');
       break;
     }
+    case 'pcmediaretry':
+      await PcMedia.reconnect(true);
+      break;
     case 'pcsave': {
       if ($('#pc_pxoff')) {
         try {
@@ -97048,6 +97726,7 @@ async function handleStorageAndSharingAction(a, t, id, p, e) {
         toast('주소에 ?pc=키가 들어 있어야 해요');
         break;
       }
+      o.mediaMode = $('#pc_media')?.value || 'auto';
       o.auto = $('#pc_auto').checked;
       o.lock = $('#pc_lock').checked;
       t.disabled = true;
@@ -97061,10 +97740,35 @@ async function handleStorageAndSharingAction(a, t, id, p, e) {
           break;
         }
         const old = PCS();
-        setPCS(Object.assign({}, old && old.key === o.key ? old : {}, o));
+        if (!t.isConnected || PCJOB) {
+          t.disabled = false;
+          return;
+        }
+        if (old && PcMedia.stream(old) && (old.key !== o.key || !PcMedia.stream(o))) {
+          try {
+            await PcMedia.materialize(old, old.key === o.key ? o : old);
+          } catch (e) {
+            toast(e.message || 'PC 원본 받기에 실패해 연결을 유지해요.');
+            t.disabled = false;
+            return;
+          }
+          if (!t.isConnected) return;
+        }
+        const latest = PCS();
+        if (old?.base !== latest?.base || old?.key !== latest?.key) {
+          t.disabled = false;
+          return;
+        }
+        if (!setPCS(Object.assign({}, latest && latest.key === o.key ? latest : {}, o))) {
+          t.disabled = false;
+          toast('연결 설정 저장 실패 · 기기 저장 공간을 확인해 주세요.');
+          return;
+        }
+        if (!PcMedia.stream(o)) PcMedia.status('');
         closeModal();
         render();
         toast(`PC 서버(${j.host || 'PC'})에 연결했어요`);
+        if (!PcMedia.stream(o) && PcMedia.stream(old)) void loadIdbImages();
         window.__PC_NEW = 1;
         pcStart();
         if (LKMODE() === 'pc') setTimeout(lkActivate, 1500);
@@ -97075,6 +97779,7 @@ async function handleStorageAndSharingAction(a, t, id, p, e) {
       break;
     }
     case 'pcoff': {
+      const connection = PCS();
       if (
         !(await appConfirm(
           'PC 서버 연결을 해제할까요?\n이 기기의 게임은 그대로 남고, PC에 저장된 데이터도 지워지지 않아요.'
@@ -97082,12 +97787,24 @@ async function handleStorageAndSharingAction(a, t, id, p, e) {
       )
         break;
       try {
+        if (!t.isConnected) return;
+        if (PcMedia.stream(connection)) await PcMedia.materialize(connection);
+        if (!t.isConnected) return;
         if (LKMODE() === 'pc' && LK.claimed) (await lkSave(true), await lkOp('free'));
-      } catch (e) {}
+        PcMedia.same(connection);
+      } catch (e) {
+        toast(e.message || '저장이 끝나지 않아 연결을 유지해요.');
+        break;
+      }
       clearInterval(LK.t);
       LK.claimed = false;
       lkUnlock();
-      setPCS(null);
+      if (!setPCS(null)) {
+        toast('연결 설정을 지우지 못했어요.');
+        break;
+      }
+      PcMedia.status('');
+      if (PcMedia.stream(connection)) void loadIdbImages();
       closeModal();
       render();
       toast('PC 서버 연결을 해제했어요');
@@ -97099,7 +97816,7 @@ async function handleStorageAndSharingAction(a, t, id, p, e) {
       break;
     case 'pcpushf':
       closeModal();
-      pcPush(false, true);
+      await pcPush(false, true, Number(t.dataset.at));
       break;
     case 'pcpullgo':
       closeModal();
@@ -97132,8 +97849,7 @@ async function handleStorageAndSharingAction(a, t, id, p, e) {
       const pc = PCS();
       if (
         pc &&
-        pc.last &&
-        (G.prog.savedAt || 0) > (pc.localAt || 0) + 5000 &&
+        (pc.mediaPending || (pc.last && (G.prog.savedAt || 0) > (pc.localAt || 0) + (PcMedia.stream(pc) ? 0 : 5000))) &&
         !(await appConfirm('이 기기에 아직 PC에 저장하지 않은 진행이 있어요. 받으면 덮어써져요. 받을까요?'))
       )
         break;
@@ -101103,7 +101819,7 @@ async function handleOperationsAndCheatsAction(a, t) {
 }
 
 
-const APP_ACTION_HANDLERS=Object.freeze({"gateyes":handleSetupAction,"gateno":handleSetupAction,"titletap":handleSetupAction,"swnext":handleSetupAction,"swaddai":handleSetupAction,"swprev":handleSetupAction,"swlink":handleSetupAction,"swskipall":handleSetupAction,"swgenre":handleSetupAction,"swgo1":handleSetupAction,"swpjgo":handleSetupAction,"swpjnew":handleSetupAction,"swsub":handleSetupAction,"swdone":handleSetupAction,"swstytest":handleSetupAction,"swtestai":handleSetupAction,"swtestnai":handleSetupAction,"title":handleSetupAction,"swpreset":handleSetupAction,"sweepcount":handleSetupAction,"sweepok":handleSetupAction,"sweep":handleSetupAction,"swdraft":handleSetupAction,"swpjdraft":handleSetupAction,"titlesnd":handleSetupAction,"prepopen":handleNavigationAndToolsAction,"rebal":handleNavigationAndToolsAction,"a2hs":handleNavigationAndToolsAction,"cdart":handleNavigationAndToolsAction,"bswipe":handleNavigationAndToolsAction,"lktake":handleNavigationAndToolsAction,"artgo":handleNavigationAndToolsAction,"artalways":handleNavigationAndToolsAction,"bpgo":handleNavigationAndToolsAction,"bpbg":handleNavigationAndToolsAction,"bpskip":handleNavigationAndToolsAction,"bpleave":handleNavigationAndToolsAction,"prepgo":handleNavigationAndToolsAction,"prepstop":handleNavigationAndToolsAction,"prepnever":handleNavigationAndToolsAction,"opnext":handleNavigationAndToolsAction,"pfdraw":handleNavigationAndToolsAction,"pfsave":handleNavigationAndToolsAction,"go":handleNavigationAndToolsAction,"close":handleNavigationAndToolsAction,"goback":handleNavigationAndToolsAction,"lbhide":handleNavigationAndToolsAction,"lbshow":handleNavigationAndToolsAction,"poke":handleNavigationAndToolsAction,"lbbgdel":handleNavigationAndToolsAction,"altnew":handleNavigationAndToolsAction,"scggen":handleNavigationAndToolsAction,"scgdel":handleNavigationAndToolsAction,"scgtest":handleNavigationAndToolsAction,"ilgen":handleNavigationAndToolsAction,"vncgview":handleNavigationAndToolsAction,"cgview":handleNavigationAndToolsAction,"cguse":handleNavigationAndToolsAction,"cgstage":handleNavigationAndToolsAction,"ildel":handleNavigationAndToolsAction,"ailog":handleNavigationAndToolsAction,"ailogcopy":handleNavigationAndToolsAction,"ailogclear":handleNavigationAndToolsAction,"artcopy":handleNavigationAndToolsAction,"artclear":handleNavigationAndToolsAction,"pthumbset":handleNavigationAndToolsAction,"pthumbcrew":handleNavigationAndToolsAction,"pthumbpick":handleNavigationAndToolsAction,"pthumbview":handleNavigationAndToolsAction,"avdel":handleNavigationAndToolsAction,"addchar-open":handleNavigationAndToolsAction,"addchar-hand":handleNavigationAndToolsAction,"addchar-ai":handleNavigationAndToolsAction,"copy":handleNavigationAndToolsAction,"copyfield":handleNavigationAndToolsAction,"playep":handleNavigationAndToolsAction,"mapedit":handleNavigationAndToolsAction,"locked":handleNavigationAndToolsAction,"sq":handleNavigationAndToolsAction,"discover":handleNavigationAndToolsAction,"ghist":handleNavigationAndToolsAction,"vnnext":handleNavigationAndToolsAction,"vnpick":handleNavigationAndToolsAction,"vnauto":handleNavigationAndToolsAction,"vnskip":handleNavigationAndToolsAction,"vnlog":handleNavigationAndToolsAction,"bquit":handleNavigationAndToolsAction,"skill":handleNavigationAndToolsAction,"bretry":handleNavigationAndToolsAction,"flip":handleNavigationAndToolsAction,"flipall":handleNavigationAndToolsAction,"gcskip":handleNavigationAndToolsAction,"closepull":handleNavigationAndToolsAction,"sdelno":handleNavigationAndToolsAction,"sdelgo":handleNavigationAndToolsAction,"saveopening":handleNavigationAndToolsAction,"aiopening":handleNavigationAndToolsAction,"savelib":handleNavigationAndToolsAction,"dellib":handleNavigationAndToolsAction,"ailib":handleNavigationAndToolsAction,"aichar-open":handleNavigationAndToolsAction,"newpu":handleNavigationAndToolsAction,"newpu-hand":handleNavigationAndToolsAction,"newpu-ai":handleNavigationAndToolsAction,"aichar":handleNavigationAndToolsAction,"nextneedai":handleNavigationAndToolsAction,"testai":handleNavigationAndToolsAction,"cplogin":handleNavigationAndToolsAction,"saload":handleNavigationAndToolsAction,"seasoninfo":handleNavigationAndToolsAction,"seasontog":handleNavigationAndToolsAction,"seasonskip":handleNavigationAndToolsAction,"liveentry":handleNavigationAndToolsAction,"livenow":handleNavigationAndToolsAction,"livetog":handleNavigationAndToolsAction,"enh":handleNavigationAndToolsAction,"enhmax":handleNavigationAndToolsAction,"lb":handleNavigationAndToolsAction,"wup":handleNavigationAndToolsAction,"skvclear":handleNavigationAndToolsAction,"aiskin":handleNavigationAndToolsAction,"skpredo":handleNavigationAndToolsAction,"skpcancel":handleNavigationAndToolsAction,"skpok":handleNavigationAndToolsAction,"bnfac":handleNavigationAndToolsAction,"bnid":handleNavigationAndToolsAction,"bnup":handleNavigationAndToolsAction,"bnsave":handleNavigationAndToolsAction,"bndel":handleNavigationAndToolsAction,"dsauto":handleNavigationAndToolsAction,"dsclr":handleNavigationAndToolsAction,"pgetall":handleNavigationAndToolsAction,"dsel":handleNavigationAndToolsAction,"mget":handleNavigationAndToolsAction,"pget":handleNavigationAndToolsAction,"logoprev":handleNavigationAndToolsAction,"logoprevclose":handleNavigationAndToolsAction,"newgame-open":handleNavigationAndToolsAction,"aievent-open":handleNavigationAndToolsAction,"aievent":handleNavigationAndToolsAction,"sfxplay":handleNavigationAndToolsAction,"sfxgen":handleNavigationAndToolsAction,"sfxall":handleNavigationAndToolsAction,"vtest":handleNavigationAndToolsAction,"dsopen":handleNavigationAndToolsAction,"dssave":handleNavigationAndToolsAction,"dsai":handleNavigationAndToolsAction,"shareopen":handleNavigationAndToolsAction,"sharego":handleNavigationAndToolsAction,"fbopen":handleNavigationAndToolsAction,"fbissue":handleNavigationAndToolsAction,"fbpost":handleNavigationAndToolsAction,"fbstar":handleNavigationAndToolsAction,"fbsend":handleNavigationAndToolsAction,"guidecopy":handleNavigationAndToolsAction,"skbdraw":handleNavigationAndToolsAction,"skbbuy":handleNavigationAndToolsAction,"reroll0":handleNavigationAndToolsAction,"cachewipe":handleNavigationAndToolsAction,"generationreserve":handleNavigationAndToolsAction,"economy-mode-open":handleNavigationAndToolsAction,"economy-mode-pick":handleNavigationAndToolsAction,"economy-mode-confirm":handleNavigationAndToolsAction,"game-rules-open":handleNavigationAndToolsAction,"game-rules-confirm":handleNavigationAndToolsAction,"storyretry":handleNavigationAndToolsAction,"storyrevealchars":handleNavigationAndToolsAction,"storydiscard":handleNavigationAndToolsAction,"genstop":handleNavigationAndToolsAction,"cgcheat":handleNavigationAndToolsAction,"mailopen":handleMailAction,"mailview":handleMailAction,"mailget":handleMailAction,"mailall":handleMailAction,"mailclean":handleMailAction,"maildel":handleMailAction,"cxcat":handleStoryAndAuthoringAction,"cxview":handleStoryAndAuthoringAction,"cxadd":handleStoryAndAuthoringAction,"relopen":handleStoryAndAuthoringAction,"relgo":handleStoryAndAuthoringAction,"relseed":handleStoryAndAuthoringAction,"reladd":handleStoryAndAuthoringAction,"reledit":handleStoryAndAuthoringAction,"relsave":handleStoryAndAuthoringAction,"reldel":handleStoryAndAuthoringAction,"relundo":handleStoryAndAuthoringAction,"relrebuild":handleStoryAndAuthoringAction,"cxedit":handleStoryAndAuthoringAction,"cxsave":handleStoryAndAuthoringAction,"cxdel":handleStoryAndAuthoringAction,"cxnote":handleStoryAndAuthoringAction,"cxdisc":handleStoryAndAuthoringAction,"cxdeep":handleStoryAndAuthoringAction,"cxreadall":handleStoryAndAuthoringAction,"opening-play":handleStoryAndAuthoringAction,"charstep":handleStoryAndAuthoringAction,"char":handleStoryAndAuthoringAction,"evspoke":handleStoryAndAuthoringAction,"evreroll":handleStoryAndAuthoringAction,"stamopen":handleStoryAndAuthoringAction,"stamfill":handleStoryAndAuthoringAction,"stamtog":handleStoryAndAuthoringAction,"scimg":handleStoryAndAuthoringAction,"charedit":handleStoryAndAuthoringAction,"charnew":handleStoryAndAuthoringAction,"savechar":handleStoryAndAuthoringAction,"delchar":handleStoryAndAuthoringAction,"epedit":handleStoryAndAuthoringAction,"saveep":handleStoryAndAuthoringAction,"delep":handleStoryAndAuthoringAction,"aiep":handleStoryAndAuthoringAction,"thedit":handleStoryAndAuthoringAction,"saveth":handleStoryAndAuthoringAction,"delth":handleStoryAndAuthoringAction,"aithread":handleStoryAndAuthoringAction,"ststory":handleStoryAndAuthoringAction,"story":handleStoryAndAuthoringAction,"chedit":handleStoryAndAuthoringAction,"addstage":handleStoryAndAuthoringAction,"delstage":handleStoryAndAuthoringAction,"savech":handleStoryAndAuthoringAction,"stdetail":handleStoryAndAuthoringAction,"strewrite":handleStoryAndAuthoringAction,"delch":handleStoryAndAuthoringAction,"world-open":handleStoryAndAuthoringAction,"saveworld":handleStoryAndAuthoringAction,"aiworld":handleStoryAndAuthoringAction,"opening-edit":handleStoryAndAuthoringAction,"aichapter-open":handleStoryAndAuthoringAction,"aichapter":handleStoryAndAuthoringAction,"reload":handleStoryAndAuthoringAction,"evopen":handleStoryAndAuthoringAction,"evbuy":handleStoryAndAuthoringAction,"evedit":handleStoryAndAuthoringAction,"evsave":handleStoryAndAuthoringAction,"evdel":handleStoryAndAuthoringAction,"dreroll":handleStoryAndAuthoringAction,"meta-open":handleStoryAndAuthoringAction,"metasave":handleStoryAndAuthoringAction,"draft-open":handleStoryAndAuthoringAction,"drlib":handleStoryAndAuthoringAction,"drlibsave":handleStoryAndAuthoringAction,"drlibload":handleStoryAndAuthoringAction,"drreuseoff":handleStoryAndAuthoringAction,"drxcur":handleStoryAndAuthoringAction,"drxlib":handleStoryAndAuthoringAction,"drxcopy":handleStoryAndAuthoringAction,"drxfile":handleStoryAndAuthoringAction,"drxback":handleStoryAndAuthoringAction,"drimport":handleStoryAndAuthoringAction,"drigo":handleStoryAndAuthoringAction,"drifile":handleStoryAndAuthoringAction,"drlibdel":handleStoryAndAuthoringAction,"drtab":handleStoryAndAuthoringAction,"drcadd":handleStoryAndAuthoringAction,"drcdel":handleStoryAndAuthoringAction,"drmode":handleStoryAndAuthoringAction,"drpresetopen":handleStoryAndAuthoringAction,"drpreset":handleStoryAndAuthoringAction,"drautoex":handleStoryAndAuthoringAction,"drpfdraw":handleStoryAndAuthoringAction,"drpfclear":handleStoryAndAuthoringAction,"drcfill":handleStoryAndAuthoringAction,"drpolish":handleStoryAndAuthoringAction,"drharmony":handleStoryAndAuthoringAction,"drdedup":handleStoryAndAuthoringAction,"drundo":handleStoryAndAuthoringAction,"drpreview":handleStoryAndAuthoringAction,"drclear":handleStoryAndAuthoringAction,"drmanual":handleStoryAndAuthoringAction,"drmake":handleStoryAndAuthoringAction,"drtestcast":handleStoryAndAuthoringAction,"drworldreset":handleStoryAndAuthoringAction,"drprogressdrop":handleStoryAndAuthoringAction,"drtestdrop":handleStoryAndAuthoringAction,"charregen":handleStoryAndAuthoringAction,"cheat2":handleStoryAndAuthoringAction,"cheat":handleStoryAndAuthoringAction,"charfill":handleSettingsAndAudioAction,"pxopen":handleSettingsAndAudioAction,"pxsave":handleSettingsAndAudioAction,"pxtest":handleSettingsAndAudioAction,"appre":handleSettingsAndAudioAction,"setname0":handleSettingsAndAudioAction,"setname":handleSettingsAndAudioAction,"playmode":handleSettingsAndAudioAction,"sttab":handleSettingsAndAudioAction,"chapter-json":handleSettingsAndAudioAction,"setsec":handleSettingsAndAudioAction,"apnew":handleSettingsAndAudioAction,"apedit":handleSettingsAndAudioAction,"apsave":handleSettingsAndAudioAction,"apdel":handleSettingsAndAudioAction,"apuse":handleSettingsAndAudioAction,"apfb":handleSettingsAndAudioAction,"aptest":handleSettingsAndAudioAction,"llmopen":handleSettingsAndAudioAction,"llmsave":handleSettingsAndAudioAction,"llmtog":handleSettingsAndAudioAction,"llmclear":handleSettingsAndAudioAction,"llmpadd":handleSettingsAndAudioAction,"llmpedit":handleSettingsAndAudioAction,"llmpdel":handleSettingsAndAudioAction,"llmpcopy":handleSettingsAndAudioAction,"llmpimport":handleSettingsAndAudioAction,"sndopen":handleSettingsAndAudioAction,"vclearall":handleSettingsAndAudioAction,"vprebuild":handleSettingsAndAudioAction,"sndsave":handleSettingsAndAudioAction,"fishtest":handleSettingsAndAudioAction,"voice":handleSettingsAndAudioAction,"vclear":handleSettingsAndAudioAction,"vsearch":handleSettingsAndAudioAction,"vsai":handleSettingsAndAudioAction,"vsplay":handleSettingsAndAudioAction,"vstry":handleSettingsAndAudioAction,"vspick":handleSettingsAndAudioAction,"vsetid":handleSettingsAndAudioAction,"elcompose":handleSettingsAndAudioAction,"syopen":handleStorageAndSharingAction,"sylink":handleStorageAndSharingAction,"sypush":handleStorageAndSharingAction,"sypushf":handleStorageAndSharingAction,"sypull":handleStorageAndSharingAction,"sysave":handleStorageAndSharingAction,"bkgo":handleStorageAndSharingAction,"bkshare":handleStorageAndSharingAction,"pickgame":handleStorageAndSharingAction,"pcopen":handleStorageAndSharingAction,"syoff":handleStorageAndSharingAction,"pcsave":handleStorageAndSharingAction,"pcoff":handleStorageAndSharingAction,"pcpush":handleStorageAndSharingAction,"pcpushf":handleStorageAndSharingAction,"pcpullgo":handleStorageAndSharingAction,"pchist":handleStorageAndSharingAction,"pchistgo":handleStorageAndSharingAction,"pcpull":handleStorageAndSharingAction,"resetth":handleStorageAndSharingAction,"exportfile":handleStorageAndSharingAction,"importfile":handleStorageAndSharingAction,"pj-open":handleStorageAndSharingAction,"pjswitch":handleStorageAndSharingAction,"pjdel":handleStorageAndSharingAction,"pjblank":handleStorageAndSharingAction,"pubopen":handleStorageAndSharingAction,"pubgo":handleStorageAndSharingAction,"pubcopy":handleStorageAndSharingAction,"pubcopy2":handleStorageAndSharingAction,"subadd":handleStorageAndSharingAction,"subgo":handleStorageAndSharingAction,"subcheck":handleStorageAndSharingAction,"subapply":handleStorageAndSharingAction,"subskip":handleStorageAndSharingAction,"subcopy":handleStorageAndSharingAction,"subleave":handleStorageAndSharingAction,"pjreroll":handleStorageAndSharingAction,"pjdraftx":handleStorageAndSharingAction,"backup":handleStorageAndSharingAction,"importbk":handleStorageAndSharingAction,"reset":handleStorageAndSharingAction,"world-restart-open":handleStorageAndSharingAction,"release-history-open":handleStorageAndSharingAction,"release-history-save":handleStorageAndSharingAction,"historical-character-open":handleStorageAndSharingAction,"historical-character-pick":handleStorageAndSharingAction,"raidgo":handleCombatAndFormationAction,"raidstart":handleCombatAndFormationAction,"rgnew":handleCombatAndFormationAction,"rfslot":handleCombatAndFormationAction,"rffil":handleCombatAndFormationAction,"rfauto":handleCombatAndFormationAction,"rfclr":handleCombatAndFormationAction,"rfpick":handleCombatAndFormationAction,"rfgo":handleCombatAndFormationAction,"rgnode":handleCombatAndFormationAction,"rgskip":handleCombatAndFormationAction,"rgrelic":handleCombatAndFormationAction,"dgmove":handleCombatAndFormationAction,"dgdown":handleCombatAndFormationAction,"rgcard":handleCombatAndFormationAction,"rgrest":handleCombatAndFormationAction,"rgupg":handleCombatAndFormationAction,"rgrm":handleCombatAndFormationAction,"rgdeck":handleCombatAndFormationAction,"cbplay":handleCombatAndFormationAction,"cbsel":handleCombatAndFormationAction,"cbult":handleCombatAndFormationAction,"cbend":handleCombatAndFormationAction,"cbtgt":handleCombatAndFormationAction,"cbdeck":handleCombatAndFormationAction,"cbquit":handleCombatAndFormationAction,"rgsave":handleCombatAndFormationAction,"rgleave":handleCombatAndFormationAction,"rgquit":handleCombatAndFormationAction,"opskip":handleCombatAndFormationAction,"stage":handleCombatAndFormationAction,"sortie":handleCombatAndFormationAction,"bauto":handleCombatAndFormationAction,"bspeed":handleCombatAndFormationAction,"bdone":handleCombatAndFormationAction,"opsch":handleCombatAndFormationAction,"opsback":handleCombatAndFormationAction,"fsq":handleCombatAndFormationAction,"fpick":handleCombatAndFormationAction,"fsl":handleCombatAndFormationAction,"fauto":handleCombatAndFormationAction,"ffil":handleCombatAndFormationAction,"fsave":handleCombatAndFormationAction,"fpre":handleCombatAndFormationAction,"farmgo":handleCombatAndFormationAction,"farmstart":handleCombatAndFormationAction,"raidreset":handleCombatAndFormationAction,"raidnext":handleCombatAndFormationAction,"raidrewards":handleCombatAndFormationAction,"battleloadretry":handleCombatAndFormationAction,"battleloadback":handleCombatAndFormationAction,"rgsweep":handleCombatAndFormationAction,"webupdcheck":handleUpdatesAction,"webupdgo":handleUpdatesAction,"webupdskip":handleUpdatesAction,"updel":handleUpdatesAction,"upd-open":handleUpdatesAction,"updcheck":handleUpdatesAction,"updget":handleUpdatesAction,"updskip":handleUpdatesAction,"apkget":handleUpdatesAction,"relnotes":handleUpdatesAction,"uprollback":handleUpdatesAction,"upbuiltin":handleUpdatesAction,"basicfx":handleCharactersAction,"basicfxcolor":handleCharactersAction,"basicfxpreview":handleCharactersAction,"basicfxsave":handleCharactersAction,"basicfxreset":handleCharactersAction,"csframe":handleCharactersAction,"cspoke":handleCharactersAction,"cstab":handleCharactersAction,"upgen":handleCharactersAction,"gift":handleCharactersAction,"giftgive":handleCharactersAction,"ainai":handleCharactersAction,"ailines":handleCharactersAction,"ailinesmore":handleCharactersAction,"upsave":handleCharactersAction,"upgo":handleCharactersAction,"wpai":handleCharactersAction,"wai":handleCharactersAction,"wfixall":handleCharactersAction,"regengo":handleCharactersAction,"regenapply":handleCharactersAction,"regenretry":handleCharactersAction,"regenedit":handleCharactersAction,"regencancel":handleCharactersAction,"ailooksall":handleCharactersAction,"ailooks":handleCharactersAction,"castre":handleImagesAndAssetsAction,"castfaces":handleImagesAndAssetsAction,"cfsel":handleImagesAndAssetsAction,"cfgo":handleImagesAndAssetsAction,"cfall":handleImagesAndAssetsAction,"castface":handleImagesAndAssetsAction,"castok":handleImagesAndAssetsAction,"castskip":handleImagesAndAssetsAction,"imgsave":handleImagesAndAssetsAction,"imgsaveall":handleImagesAndAssetsAction,"posegen":handleImagesAndAssetsAction,"posedel":handleImagesAndAssetsAction,"upload":handleImagesAndAssetsAction,"imgx":handleImagesAndAssetsAction,"npcscan":handleImagesAndAssetsAction,"npcopen":handleImagesAndAssetsAction,"npcsave":handleImagesAndAssetsAction,"npcdraw":handleImagesAndAssetsAction,"npctags":handleImagesAndAssetsAction,"npcdel":handleImagesAndAssetsAction,"npcadd":handleImagesAndAssetsAction,"cutclose":handleImagesAndAssetsAction,"lib":handleImagesAndAssetsAction,"libitem":handleImagesAndAssetsAction,"libnew":handleImagesAndAssetsAction,"castt":handleImagesAndAssetsAction,"game-image-reset":handleImagesAndAssetsAction,"bulkartopen":handleImagesAndAssetsAction,"bulkartpick":handleImagesAndAssetsAction,"bulkartall":handleImagesAndAssetsAction,"bulkarttypes":handleImagesAndAssetsAction,"bulkartgo":handleImagesAndAssetsAction,"bulkartstop":handleImagesAndAssetsAction,"naiopen":handleImagesAndAssetsAction,"naivariety":handleImagesAndAssetsAction,"naipreset":handleImagesAndAssetsAction,"packopen":handleImagesAndAssetsAction,"packuse":handleImagesAndAssetsAction,"packdel":handleImagesAndAssetsAction,"packcopy":handleImagesAndAssetsAction,"packimport":handleImagesAndAssetsAction,"packsave":handleImagesAndAssetsAction,"naisave":handleImagesAndAssetsAction,"cfload":handleImagesAndAssetsAction,"cftest":handleImagesAndAssetsAction,"naitest":handleImagesAndAssetsAction,"naiall":handleImagesAndAssetsAction,"skinuse":handleImagesAndAssetsAction,"faceview":handleImagesAndAssetsAction,"faces-open":handleImagesAndAssetsAction,"facesel":handleImagesAndAssetsAction,"faceup":handleImagesAndAssetsAction,"faceupnew":handleImagesAndAssetsAction,"faceupmany":handleImagesAndAssetsAction,"facedel":handleImagesAndAssetsAction,"facetgt":handleImagesAndAssetsAction,"facebasic":handleImagesAndAssetsAction,"facemask":handleImagesAndAssetsAction,"facego":handleImagesAndAssetsAction,"skin-open":handleImagesAndAssetsAction,"skinlines":handleImagesAndAssetsAction,"skpartgen":handleImagesAndAssetsAction,"skpartall":handleImagesAndAssetsAction,"skpartup":handleImagesAndAssetsAction,"skingo":handleImagesAndAssetsAction,"skindel":handleImagesAndAssetsAction,"wnai":handleImagesAndAssetsAction,"wgen":handleImagesAndAssetsAction,"imglib":handleImagesAndAssetsAction,"ilbtap":handleImagesAndAssetsAction,"ilbclear":handleImagesAndAssetsAction,"ilbdel":handleImagesAndAssetsAction,"bgmall":handleImagesAndAssetsAction,"bgmpick":handleImagesAndAssetsAction,"bgmpickall":handleImagesAndAssetsAction,"bgmallgo":handleImagesAndAssetsAction,"bgmplay":handleImagesAndAssetsAction,"bgmstop":handleImagesAndAssetsAction,"aupload":handleImagesAndAssetsAction,"worldartdraw":handleImagesAndAssetsAction,"naigen":handleImagesAndAssetsAction,"cutopen":handleImagesAndAssetsAction,"cutrun":handleImagesAndAssetsAction,"cutnai":handleImagesAndAssetsAction,"cutzoom":handleImagesAndAssetsAction,"cutundo":handleImagesAndAssetsAction,"cutnudge":handleImagesAndAssetsAction,"cuthere":handleImagesAndAssetsAction,"cutsave":handleImagesAndAssetsAction,"naidetail":handleImagesAndAssetsAction,"naigo":handleImagesAndAssetsAction,"naiagain":handleImagesAndAssetsAction,"naiedit":handleImagesAndAssetsAction,"naiuse":handleImagesAndAssetsAction,"naibatch":handleImagesAndAssetsAction,"naistop":handleImagesAndAssetsAction,"styopen":handleImagesAndAssetsAction,"styadd":handleImagesAndAssetsAction,"stydel":handleImagesAndAssetsAction,"stysave":handleImagesAndAssetsAction,"skinbuy":handleImagesAndAssetsAction,"skinpkgdel":handleImagesAndAssetsAction,"skinnew":handleImagesAndAssetsAction,"skinpromptsave":handleImagesAndAssetsAction,"daily":handleEconomyAction,"shkprompt":handleEconomyAction,"shkdraw":handleEconomyAction,"sparkopen":handleEconomyAction,"sparkgo":handleEconomyAction,"pull":handleEconomyAction,"puexist":handleEconomyAction,"puxpick":handleEconomyAction,"puxgo":handleEconomyAction,"pustoryretry":handleEconomyAction,"bsel":handleEconomyAction,"bnew":handleEconomyAction,"bedit":handleEconomyAction,"dispset":handleEconomyAction,"dispall":handleEconomyAction,"dispredo":handleEconomyAction,"dispgo":handleEconomyAction,"dispget":handleEconomyAction,"dispcancel":handleEconomyAction,"passreset":handleEconomyAction,"shopbuy":handleEconomyAction,"shopswap":handleEconomyAction,"shkedit":handleEconomyAction,"shksave":handleEconomyAction,"shkai":handleEconomyAction,"cashbuy":handleEconomyAction,"cashmonth":handleEconomyAction,"cashpkg":handleEconomyAction,"swapcount":handleEconomyAction,"swapconfirm":handleEconomyAction,"phone":handleMessengerAction,"openthread":handleMessengerAction,"phclose":handleMessengerAction,"phreceived":handleMessengerAction,"phmanage":handleMessengerAction,"phbackroom":handleMessengerAction,"phback":handleMessengerAction,"phtab":handleMessengerAction,"openfc":handleMessengerAction,"fcsend":handleMessengerAction,"fcvoice":handleMessengerAction,"fcvoiceset":handleMessengerAction,"fcphoto":handleMessengerAction,"fcphototog":handleMessengerAction,"chatimg":handleMessengerAction,"phpendx":handleMessengerAction,"chatimgsave":handleMessengerAction,"fcmenu":handleMessengerAction,"phpick":handleMessengerAction,"phmenu":handleMessengerAction,"phmenuclose":handleMessengerAction,"phadd":handleMessengerAction,"phaddback":handleMessengerAction,"phaddai":handleMessengerAction,"phaddsend":handleMessengerAction,"phsel":handleMessengerAction,"phselend":handleMessengerAction,"phdel":handleMessengerAction,"phdelblock":handleMessengerAction,"phdelall":handleMessengerAction,"phmode":handleMessengerAction,"phsay":handleMessengerAction,"phnew":handleMessengerAction,"fclear":handleMessengerAction,"arena-open":handleArenaAction,"arena-formation":handleArenaAction,"arena-formation-save":handleArenaAction,"arena-fight":handleArenaAction,"arena-detail":handleArenaAction,"arena-history":handleArenaAction,"arena-result":handleArenaAction,"arena-replay":handleArenaAction,"arena-shop":handleArenaAction,"arena-buy":handleArenaAction,"arena-replay-close":handleArenaAction,"arena-self-detail":handleArenaAction,"arena-character-detail":handleArenaAction,"arena-help":handleArenaAction,"arena-season-home":handleArenaAction,"system-thumb":handleSystemThumbnailAction,"system-challenge":handleSystemThumbnailAction,"ops-section":handleOperationsAndCheatsAction,"ops-event-open":handleOperationsAndCheatsAction,"cheat-grant":handleOperationsAndCheatsAction});
+const APP_ACTION_HANDLERS=Object.freeze({"gateyes":handleSetupAction,"gateno":handleSetupAction,"titletap":handleSetupAction,"swnext":handleSetupAction,"swaddai":handleSetupAction,"swprev":handleSetupAction,"swlink":handleSetupAction,"swskipall":handleSetupAction,"swgenre":handleSetupAction,"swgo1":handleSetupAction,"swpjgo":handleSetupAction,"swpjnew":handleSetupAction,"swsub":handleSetupAction,"swdone":handleSetupAction,"swstytest":handleSetupAction,"swtestai":handleSetupAction,"swtestnai":handleSetupAction,"title":handleSetupAction,"swpreset":handleSetupAction,"sweepcount":handleSetupAction,"sweepok":handleSetupAction,"sweep":handleSetupAction,"swdraft":handleSetupAction,"swpjdraft":handleSetupAction,"titlesnd":handleSetupAction,"prepopen":handleNavigationAndToolsAction,"rebal":handleNavigationAndToolsAction,"a2hs":handleNavigationAndToolsAction,"cdart":handleNavigationAndToolsAction,"bswipe":handleNavigationAndToolsAction,"lktake":handleNavigationAndToolsAction,"artgo":handleNavigationAndToolsAction,"artalways":handleNavigationAndToolsAction,"bpgo":handleNavigationAndToolsAction,"bpbg":handleNavigationAndToolsAction,"bpskip":handleNavigationAndToolsAction,"bpleave":handleNavigationAndToolsAction,"prepgo":handleNavigationAndToolsAction,"prepstop":handleNavigationAndToolsAction,"prepnever":handleNavigationAndToolsAction,"opnext":handleNavigationAndToolsAction,"pfdraw":handleNavigationAndToolsAction,"pfsave":handleNavigationAndToolsAction,"go":handleNavigationAndToolsAction,"close":handleNavigationAndToolsAction,"goback":handleNavigationAndToolsAction,"lbhide":handleNavigationAndToolsAction,"lbshow":handleNavigationAndToolsAction,"poke":handleNavigationAndToolsAction,"lbbgdel":handleNavigationAndToolsAction,"altnew":handleNavigationAndToolsAction,"scggen":handleNavigationAndToolsAction,"scgdel":handleNavigationAndToolsAction,"scgtest":handleNavigationAndToolsAction,"ilgen":handleNavigationAndToolsAction,"vncgview":handleNavigationAndToolsAction,"cgview":handleNavigationAndToolsAction,"cguse":handleNavigationAndToolsAction,"cgstage":handleNavigationAndToolsAction,"ildel":handleNavigationAndToolsAction,"ailog":handleNavigationAndToolsAction,"ailogcopy":handleNavigationAndToolsAction,"ailogclear":handleNavigationAndToolsAction,"artcopy":handleNavigationAndToolsAction,"artclear":handleNavigationAndToolsAction,"pthumbset":handleNavigationAndToolsAction,"pthumbcrew":handleNavigationAndToolsAction,"pthumbpick":handleNavigationAndToolsAction,"pthumbview":handleNavigationAndToolsAction,"avdel":handleNavigationAndToolsAction,"addchar-open":handleNavigationAndToolsAction,"addchar-hand":handleNavigationAndToolsAction,"addchar-ai":handleNavigationAndToolsAction,"copy":handleNavigationAndToolsAction,"copyfield":handleNavigationAndToolsAction,"playep":handleNavigationAndToolsAction,"mapedit":handleNavigationAndToolsAction,"locked":handleNavigationAndToolsAction,"sq":handleNavigationAndToolsAction,"discover":handleNavigationAndToolsAction,"ghist":handleNavigationAndToolsAction,"vnnext":handleNavigationAndToolsAction,"vnpick":handleNavigationAndToolsAction,"vnauto":handleNavigationAndToolsAction,"vnskip":handleNavigationAndToolsAction,"vnlog":handleNavigationAndToolsAction,"bquit":handleNavigationAndToolsAction,"skill":handleNavigationAndToolsAction,"bretry":handleNavigationAndToolsAction,"flip":handleNavigationAndToolsAction,"flipall":handleNavigationAndToolsAction,"gcskip":handleNavigationAndToolsAction,"closepull":handleNavigationAndToolsAction,"sdelno":handleNavigationAndToolsAction,"sdelgo":handleNavigationAndToolsAction,"saveopening":handleNavigationAndToolsAction,"aiopening":handleNavigationAndToolsAction,"savelib":handleNavigationAndToolsAction,"dellib":handleNavigationAndToolsAction,"ailib":handleNavigationAndToolsAction,"aichar-open":handleNavigationAndToolsAction,"newpu":handleNavigationAndToolsAction,"newpu-hand":handleNavigationAndToolsAction,"newpu-ai":handleNavigationAndToolsAction,"aichar":handleNavigationAndToolsAction,"nextneedai":handleNavigationAndToolsAction,"testai":handleNavigationAndToolsAction,"cplogin":handleNavigationAndToolsAction,"saload":handleNavigationAndToolsAction,"seasoninfo":handleNavigationAndToolsAction,"seasontog":handleNavigationAndToolsAction,"seasonskip":handleNavigationAndToolsAction,"liveentry":handleNavigationAndToolsAction,"livenow":handleNavigationAndToolsAction,"livetog":handleNavigationAndToolsAction,"enh":handleNavigationAndToolsAction,"enhmax":handleNavigationAndToolsAction,"lb":handleNavigationAndToolsAction,"wup":handleNavigationAndToolsAction,"skvclear":handleNavigationAndToolsAction,"aiskin":handleNavigationAndToolsAction,"skpredo":handleNavigationAndToolsAction,"skpcancel":handleNavigationAndToolsAction,"skpok":handleNavigationAndToolsAction,"bnfac":handleNavigationAndToolsAction,"bnid":handleNavigationAndToolsAction,"bnup":handleNavigationAndToolsAction,"bnsave":handleNavigationAndToolsAction,"bndel":handleNavigationAndToolsAction,"dsauto":handleNavigationAndToolsAction,"dsclr":handleNavigationAndToolsAction,"pgetall":handleNavigationAndToolsAction,"dsel":handleNavigationAndToolsAction,"mget":handleNavigationAndToolsAction,"pget":handleNavigationAndToolsAction,"logoprev":handleNavigationAndToolsAction,"logoprevclose":handleNavigationAndToolsAction,"newgame-open":handleNavigationAndToolsAction,"aievent-open":handleNavigationAndToolsAction,"aievent":handleNavigationAndToolsAction,"sfxplay":handleNavigationAndToolsAction,"sfxgen":handleNavigationAndToolsAction,"sfxall":handleNavigationAndToolsAction,"vtest":handleNavigationAndToolsAction,"dsopen":handleNavigationAndToolsAction,"dssave":handleNavigationAndToolsAction,"dsai":handleNavigationAndToolsAction,"shareopen":handleNavigationAndToolsAction,"sharego":handleNavigationAndToolsAction,"fbopen":handleNavigationAndToolsAction,"fbissue":handleNavigationAndToolsAction,"fbpost":handleNavigationAndToolsAction,"fbstar":handleNavigationAndToolsAction,"fbsend":handleNavigationAndToolsAction,"guidecopy":handleNavigationAndToolsAction,"skbdraw":handleNavigationAndToolsAction,"skbbuy":handleNavigationAndToolsAction,"reroll0":handleNavigationAndToolsAction,"cachewipe":handleNavigationAndToolsAction,"generationreserve":handleNavigationAndToolsAction,"economy-mode-open":handleNavigationAndToolsAction,"economy-mode-pick":handleNavigationAndToolsAction,"economy-mode-confirm":handleNavigationAndToolsAction,"game-rules-open":handleNavigationAndToolsAction,"game-rules-confirm":handleNavigationAndToolsAction,"storyretry":handleNavigationAndToolsAction,"storyrevealchars":handleNavigationAndToolsAction,"storydiscard":handleNavigationAndToolsAction,"genstop":handleNavigationAndToolsAction,"cgcheat":handleNavigationAndToolsAction,"mailopen":handleMailAction,"mailview":handleMailAction,"mailget":handleMailAction,"mailall":handleMailAction,"mailclean":handleMailAction,"maildel":handleMailAction,"cxcat":handleStoryAndAuthoringAction,"cxview":handleStoryAndAuthoringAction,"cxadd":handleStoryAndAuthoringAction,"relopen":handleStoryAndAuthoringAction,"relgo":handleStoryAndAuthoringAction,"relseed":handleStoryAndAuthoringAction,"reladd":handleStoryAndAuthoringAction,"reledit":handleStoryAndAuthoringAction,"relsave":handleStoryAndAuthoringAction,"reldel":handleStoryAndAuthoringAction,"relundo":handleStoryAndAuthoringAction,"relrebuild":handleStoryAndAuthoringAction,"cxedit":handleStoryAndAuthoringAction,"cxsave":handleStoryAndAuthoringAction,"cxdel":handleStoryAndAuthoringAction,"cxnote":handleStoryAndAuthoringAction,"cxdisc":handleStoryAndAuthoringAction,"cxdeep":handleStoryAndAuthoringAction,"cxreadall":handleStoryAndAuthoringAction,"opening-play":handleStoryAndAuthoringAction,"charstep":handleStoryAndAuthoringAction,"char":handleStoryAndAuthoringAction,"evspoke":handleStoryAndAuthoringAction,"evreroll":handleStoryAndAuthoringAction,"stamopen":handleStoryAndAuthoringAction,"stamfill":handleStoryAndAuthoringAction,"stamtog":handleStoryAndAuthoringAction,"scimg":handleStoryAndAuthoringAction,"charedit":handleStoryAndAuthoringAction,"charnew":handleStoryAndAuthoringAction,"savechar":handleStoryAndAuthoringAction,"delchar":handleStoryAndAuthoringAction,"epedit":handleStoryAndAuthoringAction,"saveep":handleStoryAndAuthoringAction,"delep":handleStoryAndAuthoringAction,"aiep":handleStoryAndAuthoringAction,"thedit":handleStoryAndAuthoringAction,"saveth":handleStoryAndAuthoringAction,"delth":handleStoryAndAuthoringAction,"aithread":handleStoryAndAuthoringAction,"ststory":handleStoryAndAuthoringAction,"story":handleStoryAndAuthoringAction,"chedit":handleStoryAndAuthoringAction,"addstage":handleStoryAndAuthoringAction,"delstage":handleStoryAndAuthoringAction,"savech":handleStoryAndAuthoringAction,"stdetail":handleStoryAndAuthoringAction,"strewrite":handleStoryAndAuthoringAction,"delch":handleStoryAndAuthoringAction,"world-open":handleStoryAndAuthoringAction,"saveworld":handleStoryAndAuthoringAction,"aiworld":handleStoryAndAuthoringAction,"opening-edit":handleStoryAndAuthoringAction,"aichapter-open":handleStoryAndAuthoringAction,"aichapter":handleStoryAndAuthoringAction,"reload":handleStoryAndAuthoringAction,"evopen":handleStoryAndAuthoringAction,"evbuy":handleStoryAndAuthoringAction,"evedit":handleStoryAndAuthoringAction,"evsave":handleStoryAndAuthoringAction,"evdel":handleStoryAndAuthoringAction,"dreroll":handleStoryAndAuthoringAction,"meta-open":handleStoryAndAuthoringAction,"metasave":handleStoryAndAuthoringAction,"draft-open":handleStoryAndAuthoringAction,"drlib":handleStoryAndAuthoringAction,"drlibsave":handleStoryAndAuthoringAction,"drlibload":handleStoryAndAuthoringAction,"drreuseoff":handleStoryAndAuthoringAction,"drxcur":handleStoryAndAuthoringAction,"drxlib":handleStoryAndAuthoringAction,"drxcopy":handleStoryAndAuthoringAction,"drxfile":handleStoryAndAuthoringAction,"drxback":handleStoryAndAuthoringAction,"drimport":handleStoryAndAuthoringAction,"drigo":handleStoryAndAuthoringAction,"drifile":handleStoryAndAuthoringAction,"drlibdel":handleStoryAndAuthoringAction,"drtab":handleStoryAndAuthoringAction,"drcadd":handleStoryAndAuthoringAction,"drcdel":handleStoryAndAuthoringAction,"drmode":handleStoryAndAuthoringAction,"drpresetopen":handleStoryAndAuthoringAction,"drpreset":handleStoryAndAuthoringAction,"drautoex":handleStoryAndAuthoringAction,"drpfdraw":handleStoryAndAuthoringAction,"drpfclear":handleStoryAndAuthoringAction,"drcfill":handleStoryAndAuthoringAction,"drpolish":handleStoryAndAuthoringAction,"drharmony":handleStoryAndAuthoringAction,"drdedup":handleStoryAndAuthoringAction,"drundo":handleStoryAndAuthoringAction,"drpreview":handleStoryAndAuthoringAction,"drclear":handleStoryAndAuthoringAction,"drmanual":handleStoryAndAuthoringAction,"drmake":handleStoryAndAuthoringAction,"drtestcast":handleStoryAndAuthoringAction,"drworldreset":handleStoryAndAuthoringAction,"drprogressdrop":handleStoryAndAuthoringAction,"drtestdrop":handleStoryAndAuthoringAction,"charregen":handleStoryAndAuthoringAction,"cheat2":handleStoryAndAuthoringAction,"cheat":handleStoryAndAuthoringAction,"charfill":handleSettingsAndAudioAction,"pxopen":handleSettingsAndAudioAction,"pxsave":handleSettingsAndAudioAction,"pxtest":handleSettingsAndAudioAction,"appre":handleSettingsAndAudioAction,"setname0":handleSettingsAndAudioAction,"setname":handleSettingsAndAudioAction,"playmode":handleSettingsAndAudioAction,"sttab":handleSettingsAndAudioAction,"chapter-json":handleSettingsAndAudioAction,"setsec":handleSettingsAndAudioAction,"apnew":handleSettingsAndAudioAction,"apedit":handleSettingsAndAudioAction,"apsave":handleSettingsAndAudioAction,"apdel":handleSettingsAndAudioAction,"apuse":handleSettingsAndAudioAction,"apfb":handleSettingsAndAudioAction,"aptest":handleSettingsAndAudioAction,"llmopen":handleSettingsAndAudioAction,"llmsave":handleSettingsAndAudioAction,"llmtog":handleSettingsAndAudioAction,"llmclear":handleSettingsAndAudioAction,"llmpadd":handleSettingsAndAudioAction,"llmpedit":handleSettingsAndAudioAction,"llmpdel":handleSettingsAndAudioAction,"llmpcopy":handleSettingsAndAudioAction,"llmpimport":handleSettingsAndAudioAction,"sndopen":handleSettingsAndAudioAction,"vclearall":handleSettingsAndAudioAction,"vprebuild":handleSettingsAndAudioAction,"sndsave":handleSettingsAndAudioAction,"fishtest":handleSettingsAndAudioAction,"voice":handleSettingsAndAudioAction,"vclear":handleSettingsAndAudioAction,"vsearch":handleSettingsAndAudioAction,"vsai":handleSettingsAndAudioAction,"vsplay":handleSettingsAndAudioAction,"vstry":handleSettingsAndAudioAction,"vspick":handleSettingsAndAudioAction,"vsetid":handleSettingsAndAudioAction,"elcompose":handleSettingsAndAudioAction,"syopen":handleStorageAndSharingAction,"sylink":handleStorageAndSharingAction,"sypush":handleStorageAndSharingAction,"sypushf":handleStorageAndSharingAction,"sypull":handleStorageAndSharingAction,"sysave":handleStorageAndSharingAction,"bkgo":handleStorageAndSharingAction,"bkshare":handleStorageAndSharingAction,"pickgame":handleStorageAndSharingAction,"pcopen":handleStorageAndSharingAction,"syoff":handleStorageAndSharingAction,"pcsave":handleStorageAndSharingAction,"pcmediaretry":handleStorageAndSharingAction,"pcoff":handleStorageAndSharingAction,"pcpush":handleStorageAndSharingAction,"pcpushf":handleStorageAndSharingAction,"pcpullgo":handleStorageAndSharingAction,"pchist":handleStorageAndSharingAction,"pchistgo":handleStorageAndSharingAction,"pcpull":handleStorageAndSharingAction,"resetth":handleStorageAndSharingAction,"exportfile":handleStorageAndSharingAction,"importfile":handleStorageAndSharingAction,"pj-open":handleStorageAndSharingAction,"pjswitch":handleStorageAndSharingAction,"pjdel":handleStorageAndSharingAction,"pjblank":handleStorageAndSharingAction,"pubopen":handleStorageAndSharingAction,"pubgo":handleStorageAndSharingAction,"pubcopy":handleStorageAndSharingAction,"pubcopy2":handleStorageAndSharingAction,"subadd":handleStorageAndSharingAction,"subgo":handleStorageAndSharingAction,"subcheck":handleStorageAndSharingAction,"subapply":handleStorageAndSharingAction,"subskip":handleStorageAndSharingAction,"subcopy":handleStorageAndSharingAction,"subleave":handleStorageAndSharingAction,"pjreroll":handleStorageAndSharingAction,"pjdraftx":handleStorageAndSharingAction,"backup":handleStorageAndSharingAction,"importbk":handleStorageAndSharingAction,"reset":handleStorageAndSharingAction,"world-restart-open":handleStorageAndSharingAction,"release-history-open":handleStorageAndSharingAction,"release-history-save":handleStorageAndSharingAction,"historical-character-open":handleStorageAndSharingAction,"historical-character-pick":handleStorageAndSharingAction,"raidgo":handleCombatAndFormationAction,"raidstart":handleCombatAndFormationAction,"rgnew":handleCombatAndFormationAction,"rfslot":handleCombatAndFormationAction,"rffil":handleCombatAndFormationAction,"rfauto":handleCombatAndFormationAction,"rfclr":handleCombatAndFormationAction,"rfpick":handleCombatAndFormationAction,"rfgo":handleCombatAndFormationAction,"rgnode":handleCombatAndFormationAction,"rgskip":handleCombatAndFormationAction,"rgrelic":handleCombatAndFormationAction,"dgmove":handleCombatAndFormationAction,"dgdown":handleCombatAndFormationAction,"rgcard":handleCombatAndFormationAction,"rgrest":handleCombatAndFormationAction,"rgupg":handleCombatAndFormationAction,"rgrm":handleCombatAndFormationAction,"rgdeck":handleCombatAndFormationAction,"cbplay":handleCombatAndFormationAction,"cbsel":handleCombatAndFormationAction,"cbult":handleCombatAndFormationAction,"cbend":handleCombatAndFormationAction,"cbtgt":handleCombatAndFormationAction,"cbdeck":handleCombatAndFormationAction,"cbquit":handleCombatAndFormationAction,"rgsave":handleCombatAndFormationAction,"rgleave":handleCombatAndFormationAction,"rgquit":handleCombatAndFormationAction,"opskip":handleCombatAndFormationAction,"stage":handleCombatAndFormationAction,"sortie":handleCombatAndFormationAction,"bauto":handleCombatAndFormationAction,"bspeed":handleCombatAndFormationAction,"bdone":handleCombatAndFormationAction,"opsch":handleCombatAndFormationAction,"opsback":handleCombatAndFormationAction,"fsq":handleCombatAndFormationAction,"fpick":handleCombatAndFormationAction,"fsl":handleCombatAndFormationAction,"fauto":handleCombatAndFormationAction,"ffil":handleCombatAndFormationAction,"fsave":handleCombatAndFormationAction,"fpre":handleCombatAndFormationAction,"farmgo":handleCombatAndFormationAction,"farmstart":handleCombatAndFormationAction,"raidreset":handleCombatAndFormationAction,"raidnext":handleCombatAndFormationAction,"raidrewards":handleCombatAndFormationAction,"battleloadretry":handleCombatAndFormationAction,"battleloadback":handleCombatAndFormationAction,"rgsweep":handleCombatAndFormationAction,"webupdcheck":handleUpdatesAction,"webupdgo":handleUpdatesAction,"webupdskip":handleUpdatesAction,"updel":handleUpdatesAction,"upd-open":handleUpdatesAction,"updcheck":handleUpdatesAction,"updget":handleUpdatesAction,"updskip":handleUpdatesAction,"apkget":handleUpdatesAction,"relnotes":handleUpdatesAction,"uprollback":handleUpdatesAction,"upbuiltin":handleUpdatesAction,"basicfx":handleCharactersAction,"basicfxcolor":handleCharactersAction,"basicfxpreview":handleCharactersAction,"basicfxsave":handleCharactersAction,"basicfxreset":handleCharactersAction,"csframe":handleCharactersAction,"cspoke":handleCharactersAction,"cstab":handleCharactersAction,"upgen":handleCharactersAction,"gift":handleCharactersAction,"giftgive":handleCharactersAction,"ainai":handleCharactersAction,"ailines":handleCharactersAction,"ailinesmore":handleCharactersAction,"upsave":handleCharactersAction,"upgo":handleCharactersAction,"wpai":handleCharactersAction,"wai":handleCharactersAction,"wfixall":handleCharactersAction,"regengo":handleCharactersAction,"regenapply":handleCharactersAction,"regenretry":handleCharactersAction,"regenedit":handleCharactersAction,"regencancel":handleCharactersAction,"ailooksall":handleCharactersAction,"ailooks":handleCharactersAction,"castre":handleImagesAndAssetsAction,"castfaces":handleImagesAndAssetsAction,"cfsel":handleImagesAndAssetsAction,"cfgo":handleImagesAndAssetsAction,"cfall":handleImagesAndAssetsAction,"castface":handleImagesAndAssetsAction,"castok":handleImagesAndAssetsAction,"castskip":handleImagesAndAssetsAction,"imgsave":handleImagesAndAssetsAction,"imgsaveall":handleImagesAndAssetsAction,"posegen":handleImagesAndAssetsAction,"posedel":handleImagesAndAssetsAction,"upload":handleImagesAndAssetsAction,"imgx":handleImagesAndAssetsAction,"npcscan":handleImagesAndAssetsAction,"npcopen":handleImagesAndAssetsAction,"npcsave":handleImagesAndAssetsAction,"npcdraw":handleImagesAndAssetsAction,"npctags":handleImagesAndAssetsAction,"npcdel":handleImagesAndAssetsAction,"npcadd":handleImagesAndAssetsAction,"cutclose":handleImagesAndAssetsAction,"lib":handleImagesAndAssetsAction,"libitem":handleImagesAndAssetsAction,"libnew":handleImagesAndAssetsAction,"castt":handleImagesAndAssetsAction,"game-image-reset":handleImagesAndAssetsAction,"bulkartopen":handleImagesAndAssetsAction,"bulkartpick":handleImagesAndAssetsAction,"bulkartall":handleImagesAndAssetsAction,"bulkarttypes":handleImagesAndAssetsAction,"bulkartgo":handleImagesAndAssetsAction,"bulkartstop":handleImagesAndAssetsAction,"naiopen":handleImagesAndAssetsAction,"naivariety":handleImagesAndAssetsAction,"naipreset":handleImagesAndAssetsAction,"packopen":handleImagesAndAssetsAction,"packuse":handleImagesAndAssetsAction,"packdel":handleImagesAndAssetsAction,"packcopy":handleImagesAndAssetsAction,"packimport":handleImagesAndAssetsAction,"packsave":handleImagesAndAssetsAction,"naisave":handleImagesAndAssetsAction,"cfload":handleImagesAndAssetsAction,"cftest":handleImagesAndAssetsAction,"naitest":handleImagesAndAssetsAction,"naiall":handleImagesAndAssetsAction,"skinuse":handleImagesAndAssetsAction,"faceview":handleImagesAndAssetsAction,"faces-open":handleImagesAndAssetsAction,"facesel":handleImagesAndAssetsAction,"faceup":handleImagesAndAssetsAction,"faceupnew":handleImagesAndAssetsAction,"faceupmany":handleImagesAndAssetsAction,"facedel":handleImagesAndAssetsAction,"facetgt":handleImagesAndAssetsAction,"facebasic":handleImagesAndAssetsAction,"facemask":handleImagesAndAssetsAction,"facego":handleImagesAndAssetsAction,"skin-open":handleImagesAndAssetsAction,"skinlines":handleImagesAndAssetsAction,"skpartgen":handleImagesAndAssetsAction,"skpartall":handleImagesAndAssetsAction,"skpartup":handleImagesAndAssetsAction,"skingo":handleImagesAndAssetsAction,"skindel":handleImagesAndAssetsAction,"wnai":handleImagesAndAssetsAction,"wgen":handleImagesAndAssetsAction,"imglib":handleImagesAndAssetsAction,"ilbtap":handleImagesAndAssetsAction,"ilbclear":handleImagesAndAssetsAction,"ilbdel":handleImagesAndAssetsAction,"bgmall":handleImagesAndAssetsAction,"bgmpick":handleImagesAndAssetsAction,"bgmpickall":handleImagesAndAssetsAction,"bgmallgo":handleImagesAndAssetsAction,"bgmplay":handleImagesAndAssetsAction,"bgmstop":handleImagesAndAssetsAction,"aupload":handleImagesAndAssetsAction,"worldartdraw":handleImagesAndAssetsAction,"naigen":handleImagesAndAssetsAction,"cutopen":handleImagesAndAssetsAction,"cutrun":handleImagesAndAssetsAction,"cutnai":handleImagesAndAssetsAction,"cutzoom":handleImagesAndAssetsAction,"cutundo":handleImagesAndAssetsAction,"cutnudge":handleImagesAndAssetsAction,"cuthere":handleImagesAndAssetsAction,"cutsave":handleImagesAndAssetsAction,"naidetail":handleImagesAndAssetsAction,"naigo":handleImagesAndAssetsAction,"naiagain":handleImagesAndAssetsAction,"naiedit":handleImagesAndAssetsAction,"naiuse":handleImagesAndAssetsAction,"naibatch":handleImagesAndAssetsAction,"naistop":handleImagesAndAssetsAction,"styopen":handleImagesAndAssetsAction,"styadd":handleImagesAndAssetsAction,"stydel":handleImagesAndAssetsAction,"stysave":handleImagesAndAssetsAction,"skinbuy":handleImagesAndAssetsAction,"skinpkgdel":handleImagesAndAssetsAction,"skinnew":handleImagesAndAssetsAction,"skinpromptsave":handleImagesAndAssetsAction,"daily":handleEconomyAction,"shkprompt":handleEconomyAction,"shkdraw":handleEconomyAction,"sparkopen":handleEconomyAction,"sparkgo":handleEconomyAction,"pull":handleEconomyAction,"puexist":handleEconomyAction,"puxpick":handleEconomyAction,"puxgo":handleEconomyAction,"pustoryretry":handleEconomyAction,"bsel":handleEconomyAction,"bnew":handleEconomyAction,"bedit":handleEconomyAction,"dispset":handleEconomyAction,"dispall":handleEconomyAction,"dispredo":handleEconomyAction,"dispgo":handleEconomyAction,"dispget":handleEconomyAction,"dispcancel":handleEconomyAction,"passreset":handleEconomyAction,"shopbuy":handleEconomyAction,"shopswap":handleEconomyAction,"shkedit":handleEconomyAction,"shksave":handleEconomyAction,"shkai":handleEconomyAction,"cashbuy":handleEconomyAction,"cashmonth":handleEconomyAction,"cashpkg":handleEconomyAction,"swapcount":handleEconomyAction,"swapconfirm":handleEconomyAction,"phone":handleMessengerAction,"openthread":handleMessengerAction,"phclose":handleMessengerAction,"phreceived":handleMessengerAction,"phmanage":handleMessengerAction,"phbackroom":handleMessengerAction,"phback":handleMessengerAction,"phtab":handleMessengerAction,"openfc":handleMessengerAction,"fcsend":handleMessengerAction,"fcvoice":handleMessengerAction,"fcvoiceset":handleMessengerAction,"fcphoto":handleMessengerAction,"fcphototog":handleMessengerAction,"chatimg":handleMessengerAction,"phpendx":handleMessengerAction,"chatimgsave":handleMessengerAction,"fcmenu":handleMessengerAction,"phpick":handleMessengerAction,"phmenu":handleMessengerAction,"phmenuclose":handleMessengerAction,"phadd":handleMessengerAction,"phaddback":handleMessengerAction,"phaddai":handleMessengerAction,"phaddsend":handleMessengerAction,"phsel":handleMessengerAction,"phselend":handleMessengerAction,"phdel":handleMessengerAction,"phdelblock":handleMessengerAction,"phdelall":handleMessengerAction,"phmode":handleMessengerAction,"phsay":handleMessengerAction,"phnew":handleMessengerAction,"fclear":handleMessengerAction,"arena-open":handleArenaAction,"arena-formation":handleArenaAction,"arena-formation-save":handleArenaAction,"arena-fight":handleArenaAction,"arena-detail":handleArenaAction,"arena-history":handleArenaAction,"arena-result":handleArenaAction,"arena-replay":handleArenaAction,"arena-shop":handleArenaAction,"arena-buy":handleArenaAction,"arena-replay-close":handleArenaAction,"arena-self-detail":handleArenaAction,"arena-character-detail":handleArenaAction,"arena-help":handleArenaAction,"arena-season-home":handleArenaAction,"system-thumb":handleSystemThumbnailAction,"system-challenge":handleSystemThumbnailAction,"ops-section":handleOperationsAndCheatsAction,"ops-event-open":handleOperationsAndCheatsAction,"cheat-grant":handleOperationsAndCheatsAction});
 document.addEventListener('click',async e=>{
   if(window.__SWIPED&&Date.now()-window.__SWIPED<450){ window.__SWIPED=0; return; }
   const t=e.target.closest('[data-tab],[data-act]'); if(!t) return;
@@ -101332,8 +102048,9 @@ async function shareExport(options) {
     });
     const entries = [...media.images.map(x => ({ key: x.id })), ...media.audios.map(x => ({ key: 'a_' + x.id }))];
     let count = 0;
+    const estimate = await PcMedia.estimate(entries);
     for (const item of entries) {
-      backupTransferStatus(`공유팩 자료 저장 ${++count}/${entries.length}…`);
+      backupTransferStatus(`공유팩 자료 저장 ${++count}/${entries.length}${estimate}…`);
       const blob = await idbGetNS(item.key);
       if (!blob) throw Error('자료 파일을 찾지 못했습니다: ' + item.key);
       await write({ record: 'media', key: item.key, type: blob.type, size: blob.size });
@@ -101593,10 +102310,11 @@ async function backupExport(kind, dest, voices = false) {
       ];
       if (voices)
         for (const k of await idbKeys()) if (String(k).startsWith('v_')) entries.push({ key: k, global: true });
+      const estimate = await PcMedia.estimate(entries);
       for (const item of entries) {
         syBar(`${label}: 자료 저장 ${++count}/${entries.length}…`);
         const status = document.querySelector('#backup-busy-lock b');
-        if (status) status.textContent = `${label}: 자료 저장 ${count}/${entries.length}…`;
+        if (status) status.textContent = `${label}: 자료 저장 ${count}/${entries.length}${estimate}…`;
         const blob = item.global ? await idbGet(item.key) : await idbGetNS(item.key);
         if (!blob) throw Error('자료 파일을 찾지 못했습니다: ' + item.key);
         await write({ record: 'media', key: item.key, global: !!item.global, type: blob.type, size: blob.size });
@@ -115359,6 +116077,7 @@ async function creationRegenerateCharacter(game, c, concept = '', step = () => {
    시작
    ========================================================= */
 if (ensureCharacterReleases(G)) mark('meta');
+PcMedia.start();
 RAID();
 render();
 if (orientPref() !== 'auto') applyOrient();
@@ -115664,7 +116383,7 @@ async function imageDownloadZip(entries, compact = false) {
   let offset = 0,
     directorySize = 0;
   for (const [i, entry] of entries.entries()) {
-    const response = await fetch(entry.src);
+    const response = await fetch(await PcMedia.resolve(entry.src));
     if (!response.ok) throw Error(entry.label + ' 파일을 읽지 못했어요.');
     const source = await response.blob(),
       blob = compact ? await compactCharacterImage(source) : source,
@@ -115735,7 +116454,7 @@ async function confirmCharacterImageDownload(c, button, group) {
     if (group !== undefined) await saveImgBlob(await imageDownloadZip(images, compact), name);
     else if (!compact) await saveImgUrl(images[0].src, name);
     else {
-      const response = await fetch(images[0].src);
+      const response = await fetch(await PcMedia.resolve(images[0].src));
       if (!response.ok) throw Error('이미지 파일을 읽지 못했어요.');
       await saveImgBlob(await compactCharacterImage(await response.blob()), name);
     }
@@ -115752,7 +116471,7 @@ function charImgList(c) {
 }
 async function saveImgUrl(u, base) {
   try {
-    const b = await (await fetch(u)).blob();
+    const b = await (await fetch(await PcMedia.resolve(u))).blob();
     await saveImgBlob(b, base);
   } catch (e) {
     toast('그림을 저장하지 못했어요');

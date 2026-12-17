@@ -1,20 +1,16 @@
 {
-  "build": "2026.12.17.4",
+  "build": "2026.12.17.6",
   "notes": [
-    "pc버전 최적화",
-    "스킬 개선",
-    "스테이지 생성 개선",
-    "스토리 생성 지침 개선",
-    "버그수정"
+    "스토리 제작중 발생할 수 있는 버그 수정"
   ],
   "notice": null,
   "html": "www/index.html",
-  "sha256": "30628da6bf87ab5dccff14ad24e80c3926810c9066a45e993bc03e8759770b33",
+  "sha256": "740b5464670e31943aaf646f89d67f7d0c8948ea8b8e034502b561f7a33e1ce3",
   "apk": {
     "url": "https://github.com/jjhk0803/gacha-game-maker/releases/latest",
-    "build": "2026.12.17.4",
+    "build": "2026.12.17.6",
     "minShell": "2026.11.13.3"
   },
   "feedback": "",
-  "at": "2026-12-17T08:24:06.906078Z"
+  "at": "2026-12-17T13:45:10.597724Z"
 }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <script>
 (function(){
-  var BUILT='2026.12.17.4'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
+  var BUILT='2026.12.17.6'; var REQUIRED_APK='2026.11.13.3'; window.__REQUIRED_APK__=REQUIRED_APK; window.APP_BUILD=BUILT; window.__SHELL__=window.__SHELL__||BUILT;
   function vc(a,b){a=String(a||'').split(/\D+/).map(Number);b=String(b||'').split(/\D+/).map(Number);for(var i=0;i<Math.max(a.length,b.length);i++){var x=a[i]||0,y=b[i]||0;if(x!==y)return x<y?-1:1;}return 0;}
   if(window.__LIVE__) return;
   if(window.indexedDB){window.__STORAGE_SHELL__=BUILT;return;}
@@ -54558,6 +54558,7 @@ const StoryRoute = (() => {
       last = 0;
     for (const s of rows) {
       if (!s || typeof s !== 'object') throw Error('스테이지 항목이 잘못됐어요.');
+      if (Array.isArray(s.enemies)) s.enemies = s.enemies.filter(e => e && typeof e === 'object' && !Array.isArray(e));
       const at = Number(s.sideAfter ?? 0);
       if (at === 0) {
         count++;
@@ -54571,6 +54572,12 @@ const StoryRoute = (() => {
       throw Error('메인 10개와 사이드 1~5개가 필요해요. 구성을 다시 시도해 주세요.');
   }
   function normalize(rows, ratio, legacy = false) {
+    if (!Array.isArray(rows) || rows.some(s => !s || typeof s !== 'object' || Array.isArray(s)))
+      throw Error('스테이지 구성을 확인해 주세요.');
+    rows = rows.map(s => ({
+      ...s,
+      enemies: Array.isArray(s?.enemies) ? s.enemies.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : []
+    }));
     if (legacy && rows.every(s => !Number(s.sideAfter))) return normalizeStoryPlan(rows, rows.length, ratio);
     validate(rows);
     const core = normalizeStoryPlan(
@@ -69650,55 +69657,41 @@ async function puStoryBg(c, lim, bn) {
   liveBar(`${c.name}의 픽업 스토리를 쓰는 중… 몇 분 걸려요. 그동안 플레이해도 돼요.`);
   const ab = c.alt && charById(c.alt);
   try {
-    let res = null;
-    for (let k = 0; k < 3 && !res; k++) {
-      if (k) {
-        liveBar(`${c.name}의 픽업 스토리 다시 시도 중… (${k}/2)`);
-        await wait(2000);
-      }
-      res = await aiEventGen(
-        ab
-          ? `이격 ${T('crew')} 「${c.name}」의 픽업 기념 이벤트 스토리. ${c.altCanon ? '정사 이야기: 이 사건으로 ' + ab.name + '이(가) 지금의 모습이 되고, 이 변화는 이후 메인 스토리에 이어진다.' : '외전 이야기: 세계관의 실제 사건으로 다루며 변화가 지속될 수도 있다. 본편 핵심 갈등을 임의 해결하지 않는다.'} 익숙한 ${ab.name}이(가) 지금까지와 다른 모습(${c.name.replace(ab.name, '').replace(/[()]/g, '') || '새 모습'})으로 ${playerName()} 앞에 나타나는 이야기. 성격과 말투는 ${ab.name} 그대로지만, 이 모습이라서 생기는 설렘·웃음·사건을 보여 준다. 이 모습일 때의 대사 이름은 반드시 「${c.name}」로 쓴다. 프로필: ${String(c.profile || '').slice(0, 300)}. 기존 ${T('crew')} 1~2명이 조연으로 나온다.`
-          : c.collab
-            ? `「${c.collab}」 콜라보 이벤트. 다른 세계에서 온 「${c.name}」이(가) 이 세계에 떨어져 ${playerName()}와(과) 만나는 이야기. 서로의 세계 차이에서 오는 웃음과 긴장, 함께 싸우며 믿음을 쌓는 과정, 마지막은 돌아가기 전까지 동료로 함께하기로 하는 여운. 원작 설정과 말투를 지킨다. 프로필: ${String(c.profile || '').slice(0, 300)}.`
-            : ex
-              ? `${T('crew')} 「${c.name}」의 픽업 기념 이벤트 스토리. ${c.name}이(가) 주인공이다. 소환 보유 여부로 작중 적/아군 소속을 바꾸지 않는다. 지금까지의 관계와 스토리를 이어 가면서, 아직 보여 주지 않았던 면모나 사연이 드러나는 사건을 그린다. 처음 만나는 이야기로 쓰지 않는다. 프로필: ${String(c.profile || '').slice(0, 300)}.${mates.length ? ` 함께 픽업된 ${mates.map(x => x.name).join(', ')}도 비중 있게 나온다.` : ` 기존 ${T('crew')} 1~2명이 조연으로 나온다.`} 마지막 장면은 ${c.name}와(과) ${playerName()}의 사이가 한층 가까워지는 여운으로 끝낸다.`
-              : `신규 ${T('crew')} 「${c.name}」의 픽업 기념 이벤트 스토리. ${c.name}이(가) 주인공으로 처음 등장해 성격·매력·사연을 보여 주고 ${playerName()}와(과) 인연을 맺는다. 프로필: ${String(c.profile || '').slice(0, 300)}. 기존 ${T('crew')} 1~2명이 조연으로 나온다. 마지막 장면은 작중 소속과 성격에 맞는 이후 교류의 여운으로 끝낸다. 동료 합류나 빌런의 전향을 강제하지 않는다.`,
-        3,
-        false,
-        [c.name, ...mates.map(x => x.name)],
-        null,
-        '',
-        ab && c.altCanon ? 'canon' : 'side'
-      );
-    }
-    if (res && b) {
-      const ev = res.ev,
-        eb = G.banners.find(x => x.id === ev.bannerId);
-      if (eb && eb !== b) G.banners = G.banners.filter(x => x !== eb);
-      ev.bannerId = b.id;
-      ev.pickupFor = c.id;
-      ev.keepBanner = true;
-      b.eventId = ev.id;
-      b.desc = ex
-        ? `${b.name} · 픽업 스토리 「${ev.title}」`
+    const gameBefore = G;
+    const res = await aiEventGen(
+      ab
+        ? `이격 ${T('crew')} 「${c.name}」의 픽업 기념 이벤트 스토리. ${c.altCanon ? '정사 이야기: 이 사건으로 ' + ab.name + '이(가) 지금의 모습이 되고, 이 변화는 이후 메인 스토리에 이어진다.' : '외전 이야기: 세계관의 실제 사건으로 다루며 변화가 지속될 수도 있다. 본편 핵심 갈등을 임의 해결하지 않는다.'} 익숙한 ${ab.name}이(가) 지금까지와 다른 모습(${c.name.replace(ab.name, '').replace(/[()]/g, '') || '새 모습'})으로 ${playerName()} 앞에 나타나는 이야기. 성격과 말투는 ${ab.name} 그대로지만, 이 모습이라서 생기는 설렘·웃음·사건을 보여 준다. 이 모습일 때의 대사 이름은 반드시 「${c.name}」로 쓴다. 프로필: ${String(c.profile || '').slice(0, 300)}. 기존 ${T('crew')} 1~2명이 조연으로 나온다.`
         : c.collab
-          ? `「${c.collab}」 콜라보! ${c.name} 등장 · 콜라보 스토리 「${ev.title}」`
-          : ab
-            ? `이격! ${c.name} 등장 · 이격 스토리 「${ev.title}」`
-            : `신규 ${RL[c.rarity]} ${c.name} 등장! 픽업 스토리 「${ev.title}」`;
-      P().curBanner = b.id;
+          ? `「${c.collab}」 콜라보 이벤트. 다른 세계에서 온 「${c.name}」이(가) 이 세계에 떨어져 ${playerName()}와(과) 만나는 이야기. 서로의 세계 차이에서 오는 웃음과 긴장, 함께 싸우며 믿음을 쌓는 과정, 마지막은 돌아가기 전까지 동료로 함께하기로 하는 여운. 원작 설정과 말투를 지킨다. 프로필: ${String(c.profile || '').slice(0, 300)}.`
+          : ex
+            ? `${T('crew')} 「${c.name}」의 픽업 기념 이벤트 스토리. ${c.name}이(가) 주인공이다. 소환 보유 여부로 작중 적/아군 소속을 바꾸지 않는다. 지금까지의 관계와 스토리를 이어 가면서, 아직 보여 주지 않았던 면모나 사연이 드러나는 사건을 그린다. 처음 만나는 이야기로 쓰지 않는다. 프로필: ${String(c.profile || '').slice(0, 300)}.${mates.length ? ` 함께 픽업된 ${mates.map(x => x.name).join(', ')}도 비중 있게 나온다.` : ` 기존 ${T('crew')} 1~2명이 조연으로 나온다.`} 마지막 장면은 ${c.name}와(과) ${playerName()}의 사이가 한층 가까워지는 여운으로 끝낸다.`
+            : `신규 ${T('crew')} 「${c.name}」의 픽업 기념 이벤트 스토리. ${c.name}이(가) 주인공으로 처음 등장해 성격·매력·사연을 보여 주고 ${playerName()}와(과) 인연을 맺는다. 프로필: ${String(c.profile || '').slice(0, 300)}. 기존 ${T('crew')} 1~2명이 조연으로 나온다. 마지막 장면은 작중 소속과 성격에 맞는 이후 교류의 여운으로 끝낸다. 동료 합류나 빌런의 전향을 강제하지 않는다.`,
+      3,
+      false,
+      [c.name, ...mates.map(x => x.name)],
+      null,
+      '',
+      ab && c.altCanon ? 'canon' : 'side',
+      { pickupBannerId: b?.id, pickupId: c.id, keepBanner: true }
+    );
+    if (!res?.ev) throw Error('이벤트 응답이 비었어요.');
+    if (gameBefore === G && b) toast(c.name + ' 픽업 스토리 「' + res.ev.title + '」가 이벤트에 열렸어요');
+  } catch (error) {
+    if (b && G.banners.includes(b) && !b.eventId) {
+      b.storyFail = true;
       mark('prog');
-      render();
-      toast(`${c.name} 픽업 스토리 「${ev.title}」가 이벤트에 열렸어요`);
-    } else if (!res) {
-      if (b) b.storyFail = true;
-      mark('prog');
-      render();
-      toast("픽업 스토리를 만들지 못했어요. 배너 화면의 '이어서 만들기'로 다시 시도할 수 있어요");
+      try {
+        await flush();
+      } catch (e) {
+        toast(storyFailure(e));
+      }
+      toast('픽업 스토리 중단 · ' + storyFailure(error) + ' · 배너에서 이어서 만들어 주세요.');
     }
   } finally {
-    if (b) PUBUSY.delete(b.id);
+    if (b) {
+      PUBUSY.delete(b.id);
+      if (G.banners.includes(b)) render();
+    }
     liveBar(null);
   }
 }
@@ -72327,7 +72320,9 @@ function opsHTML() {
         ([k, label]) =>
           `<button class="btn ${OPS_SECTION === k ? '' : 'ghost'}" data-act="ops-section" data-section="${k}" aria-pressed="${OPS_SECTION === k}">${label}</button>`
       )
-      .join('')}</nav>` + (OPS_SECTION === 'event' ? opsEventsHTML() : opsMainStoryHTML())
+      .join('')}</nav>` +
+    StoryWork.panel() +
+    (OPS_SECTION === 'event' ? opsEventsHTML() : opsMainStoryHTML())
   );
 }
 function opsEventsHTML() {
@@ -74828,7 +74823,7 @@ async function generationStop() {
     Object.assign(job, { paused: true, status: 'failed', error: '생성을 중지했어요.' });
     mark('prog');
   }
-  if (EVENT_STORY_ACTIVE.has(G) && P().live.eventSeasonBuild?.status === 'running') {
+  if (SEASON_EVENT_ACTIVE.has(G) && EVENT_STORY_ACTIVE.has(G) && P().live.eventSeasonBuild?.status === 'running') {
     Object.assign(P().live.eventSeasonBuild, { paused: true, status: 'failed', error: '생성을 중지했어요.' });
     mark('prog');
   }
@@ -76927,21 +76922,21 @@ async function reviewEventPlan(r, type, characters) {
     throw Error('이벤트 기획 검토 미통과: ' + (review?.errors || ['검토 응답 없음']).join(', '));
   return { approved: true, at: Date.now() };
 }
-function commitEventFacts(ch) {
+function commitEventFacts(ch, game = G, at = Date.now()) {
   if (ch.generationPending || ch.stages.some(s => !String(s.pre || '').trim())) return;
   const type = eventType(ch);
   const changes = ch.stages.flatMap(storyStageRecords).map(({ fact, witnesses }) => ({ fact, witnesses }));
-  const record = { type, anchor: ch.anchor || null, changes, summary: ch.summary || '', at: Date.now() };
-  G.meta.eventFacts ||= {};
-  G.meta.ifStories ||= {};
+  const record = { type, anchor: ch.anchor || null, changes, summary: ch.summary || '', at };
+  game.meta.eventFacts ||= {};
+  game.meta.ifStories ||= {};
   if (type === 'if') {
-    delete G.meta.eventFacts[ch.id];
-    G.meta.ifStories[ch.id] = record;
+    delete game.meta.eventFacts[ch.id];
+    game.meta.ifStories[ch.id] = record;
   } else {
-    delete G.meta.ifStories[ch.id];
-    G.meta.eventFacts[ch.id] = record;
+    delete game.meta.ifStories[ch.id];
+    game.meta.eventFacts[ch.id] = record;
   }
-  mark('meta');
+  if (game === G) mark('meta');
 }
 
 function publishStory(ch, chars) {
@@ -77253,9 +77248,9 @@ const StoryScenario = (() => {
 • 세계: 풍습과 축제, 환경에 적응한 생활, 문화 차이, 상인·노동자·군인의 사정, 직업과 조직 생활, 소문·괴담, 역사의 흔적, 예전 NPC의 근황, 일행을 보는 외부의 시선, 제도와 기술이 바꾼 일상.
 • 연출: 단체 톡, 은밀한 대화, 독백, 편지·일기·녹음, 과거와 현재 교차, 평행 장면, 같은 순간의 재해석, 선택에 따라 달라지는 반응, 무언극과 그림, 코미디·미스터리·로맨스·심리전.
 이전 장의 소재와 관계를 살펴 새 조합이나 오래된 약속을 찾아라. 인원 배분 때문에 출연시키지 않는다. 무거운 장면 사이에 숨 돌릴 여유를 주되 비극 직후 뜬금없는 개그는 피한다. 웃음, 미해결 불화, 작은 발견, 하지 못한 말로 끝나도 된다.`;
-  const sceneRule = `사이드는 연결된 메인 시점의 독립된 관점이다. 장소와 이동 가능성, 목격·전달 범위를 지킨다. 이후의 비밀을 앞당겨 밝히지 않는다. 관계 변화·약속·갈등은 실제 목격자와 함께 기록한다. 잡담 자체로도 충분하며 교훈이나 화해를 강요하지 않는다. 메인은 앞 메인에서 이어지고 사이드를 읽지 않아도 이해돼야 한다.`;
+  const sceneRule = `전투 직후 반드시 보여 줄 사건이 있는 장면은 구성에서 postRequired를 true로 하고 집필할 때 post에 그 사건을 쓴다. 사이드는 연결된 메인 시점의 독립된 관점이다. 장소와 이동 가능성, 목격·전달 범위를 지킨다. 이후의 비밀을 앞당겨 밝히지 않는다. 관계 변화·약속·갈등은 실제 목격자와 함께 기록한다. 잡담 자체로도 충분하며 교훈이나 화해를 강요하지 않는다. 메인은 앞 메인에서 이어지고 사이드를 읽지 않아도 이해돼야 한다.`;
   const shape =
-    '"sideAfter":0,"sideIntro":"","sideContext":"","battleReason":"","cast":["실제 출연자"],"leads":["장면 중심인물 1~3명"],"assets":["이 장면에 쓰는 배경·소품·음악·효과음 이름"],"pace":"short|normal|long|climax","cgs":[{"name":"고유한 장면 이름","prompt":"NovelAI 영어 장면 태그","cast":["인물 이름"]}]';
+    '"sideAfter":0,"sideIntro":"","sideContext":"","battleReason":"","postRequired":false,"cast":["실제 출연자"],"leads":["장면 중심인물 1~3명"],"assets":["이 장면에 쓰는 배경·소품·음악·효과음 이름"],"pace":"short|normal|long|climax","cgs":[{"name":"고유한 장면 이름","prompt":"NovelAI 영어 장면 태그","cast":["인물 이름"]}]';
 
   async function prepare({ context, check, step, cache, save, initial }) {
     const key = hash(context).toString(36);
@@ -77350,6 +77345,7 @@ ${lengthRule(ls)}
     if (!names.length) return undefined;
     return {
       pace: row.pace,
+      postRequired: row.postRequired === true,
       leads: strs(row.leads).slice(0, 3),
       cast: [...new Set([...strs(row.cast), ...strs(row.leads), ...cgs.flatMap(c => strs(c?.cast))])],
       assets: strs(row.assets),
@@ -77386,6 +77382,14 @@ ${lengthRule(ls)}
     return list;
   }
   function validScript(stage, script) {
+    const hasText = part =>
+      typeof part === 'string' &&
+      parseScript(nl(part).replace(/^\[(?:나레이션|내레이션|서술)\]\s*(?=\S)/gm, '')).some(
+        x => ['say', 'nar'].includes(x.type) && x.text?.trim()
+      );
+    if (!hasText(script?.pre) && !(stage.story && hasText(script?.post))) return false;
+    if (script?.post != null && typeof script.post !== 'string') return false;
+    if (!stage.story && (stage.scene?.postRequired || stage.postRequired) && !hasText(script?.post)) return false;
     const names = stage.scene?.cgs;
     if (!names?.length) return true;
     let index = 0;
@@ -77469,6 +77473,35 @@ function genStep(t, key, label) {
       ch.generationPending.percent = Math.min(99, percent);
       ch.generationPending.message = m;
       ch.generationPending.updatedAt = Date.now();
+      if (tab === 'ops') {
+        const id = ch.generationPending.workId;
+        const work =
+          id &&
+          Array.from(document.querySelectorAll('#story-work [data-op="resume"]')).find(b => b.dataset.work === id);
+        const eventBtn =
+          ch.kind === 'event' &&
+          Array.from(document.querySelectorAll('[data-act="storyretry"]')).find(b => b.dataset.ch === ch.id);
+        for (const button of [work, eventBtn]) {
+          if (!button) continue;
+          const section = button.closest('section');
+          const status = section?.querySelector('[role=status]');
+          if (status) status.textContent = m + (waiting ? ' · AI 응답 대기 중' : '');
+          const label = section?.querySelector('p');
+          if (label) label.textContent = storyCheckpointLabel(ch);
+          button.disabled = true;
+          button.textContent = '스토리 생성 중';
+        }
+      }
+      if (tab === 'ops' && ch.kind === 'main') {
+        const button = document.querySelector('.story-retry-button');
+        if (button?.dataset.ch === ch.id) {
+          const card = button.closest('.story-retry');
+          card.querySelector('[role=status]').textContent = m + (waiting ? ' · AI 응답 대기 중' : '');
+          card.querySelector('small').textContent = storyCheckpointLabel(ch);
+          button.disabled = true;
+          button.textContent = '스토리 생성 중';
+        }
+      }
     }
     const text = m + ' · 전체 ' + percent + '%' + (waiting ? ' · AI 응답 대기 중' : '');
     generationStep(text);
@@ -77635,52 +77668,55 @@ function storyLinks(ids, ch, ev) {
     rels = RELS().filter(r => born(r) || (r.hist || []).some(h => src.includes(h.src)));
   return { threads, codex, libs, chars, rels, src, ids: [...ids], born };
 }
-function storyPurge(L, pick) {
-  const P0 = P();
+function storyPurge(L, pick, game = G) {
+  const P0 = game.prog,
+    touch = (...args) => {
+      if (game === G) mark(...args);
+    };
   if (pick.threads) {
     const tid = new Set(L.threads.map(t => t.id));
-    G.threads = G.threads.filter(t => !tid.has(t.id));
+    game.threads = game.threads.filter(t => !tid.has(t.id));
     tid.forEach(id => {
       delete P0.inbox[id];
-      mark('t:' + id);
+      touch('t:' + id);
     });
   }
   if (pick.codex) {
     const xs = new Set(L.codex);
-    G.world.codex = cxStore().filter(x => !xs.has(x));
-    mark('world');
+    game.world.codex = (game.world.codex || []).filter((x, i) => !xs.has(G.world.codex[i]));
+    touch('world');
   }
   if (pick.libs) {
     const ls = new Set(L.libs);
-    G.lib = G.lib.filter(l => !ls.has(l));
-    L.libs.forEach(l => mark('l:' + l.id));
+    game.lib = game.lib.filter((l, i) => !ls.has(G.lib[i]));
+    L.libs.forEach(l => touch('l:' + l.id));
   }
   if (pick.rels) {
     const gone = new Set(L.rels.filter(L.born).map(r => r.id));
-    G.rels = RELS().filter(r => !gone.has(r.id));
-    RELS().forEach(r => {
+    game.rels = (game.rels ||= []).filter(r => !gone.has(r.id));
+    (game.rels ||= []).forEach(r => {
       if (r.hist) r.hist = r.hist.filter(h => !L.src.includes(h.src));
     });
-    mark('meta');
+    touch('meta');
   }
   if (pick.chars) {
-    L.chars.forEach(archiveWorldCharacter);
+    L.chars.forEach(c => archiveWorldCharacter(c, game));
     const cs = new Set(L.chars.map(c => c.id));
-    G.chars = G.chars.filter(c => !cs.has(c.id));
-    G.banners.forEach(b => {
+    game.chars = game.chars.filter(c => !cs.has(c.id));
+    game.banners.forEach(b => {
       b.pickup = (b.pickup || []).filter(x => !cs.has(x));
       if (b.pool && b.pool.ids) b.pool.ids = b.pool.ids.filter(x => !cs.has(x));
     });
-    G.chapters.forEach(c => {
+    game.chapters.forEach(c => {
       if (c.recruits) c.recruits = c.recruits.filter(x => !cs.has(x));
     });
-    G.threads = G.threads.filter(t => !cs.has(t.charId));
-    G.rels = RELS().filter(r => !cs.has(r.a) && !cs.has(r.b));
-    cs.forEach(id => mark('c:' + id));
-    mark('meta');
+    game.threads = game.threads.filter(t => !cs.has(t.charId));
+    game.rels = (game.rels ||= []).filter(r => !cs.has(r.a) && !cs.has(r.b));
+    cs.forEach(id => touch('c:' + id));
+    touch('meta');
   }
-  relGC();
-  mark('prog');
+  if (game === G) relGC();
+  touch('prog');
 }
 // 관계 청소: 없어진 인물·스테이지에서 생긴 자동 기록, 내용이 다 지워진 빈 기록을 지워요
 function relGC() {
@@ -77822,13 +77858,18 @@ function buildStages(arr, o) {
     return st;
   });
 }
-async function aiJSONRetry(prompt, tier, tries, { managedRetry = false, valid = Boolean } = {}) {
+async function aiJSONRetry(prompt, tier, tries, { managedRetry = false, valid = Boolean, onRetry, current } = {}) {
   const limit = tries || 2;
   for (let i = 0; i < limit; i++) {
+    if (current && !current()) return null;
     const r = await aiJSON(prompt + (i && managedRetry ? JSON_STRICT : ''), null, tier, undefined, { managedRetry });
     storyCheckStop();
     if (valid(r)) return r;
-    if (i + 1 < limit) await wait(1500);
+    if (i + 1 < limit) {
+      prompt += onRetry?.(r) || '';
+      await wait(1500);
+      storyCheckStop();
+    }
   }
   return null;
 }
@@ -77843,11 +77884,23 @@ function initialStoryJSON(prompt, button, tier) {
   return aiJSON(prompt, button, tier, undefined, { managedRetry: true });
 }
 async function writingStageRequest(prompt, ch, index, options) {
+  if (ch.stages[index].scene?.postRequired && !ch.stages[index].story)
+    prompt += '\n이 장면은 전투 후 사건이 필수다. pre와 post 모두 실제 대사나 서술을 포함한다.';
   const previous = AISTAGE;
   AISTAGE = ch.title + ' · 스테이지 ' + (index + 1) + '/' + ch.stages.length;
   try {
     return await aiJSONRetry(prompt, 'complex', 2, {
       managedRetry: !!options.managedRetry,
+      current: options.current,
+      onRetry: r => {
+        const cgs = ch.stages[index].scene?.cgs;
+        const message = r && cgs?.length ? '대본·CG 형식 재확인' : '대본 응답 재요청';
+        options.step?.(message + ' · ' + (index + 1) + '/' + ch.stages.length, undefined, true);
+        return cgs?.length
+          ? '\n이전 응답은 유효하지 않았다. 대본 안에 아래 시작 태그를 정확히 한 번씩 순서대로 사용하고, 각각 같은 구간에서 [CG 끝]으로 닫아라.\n' +
+              cgs.map(n => '[CG: ' + n + ']').join('\n')
+          : '\n대본에 실제 대사 또는 서술이 필요하다. 전투 후 사건이 예정된 장면은 post도 작성한다.';
+      },
       valid: r =>
         ((typeof r?.pre === 'string' && !!r.pre.trim()) ||
           (ch.stages[index].story && typeof r?.post === 'string' && !!r.post.trim())) &&
@@ -77976,7 +78029,11 @@ async function writeStages(ch, o) {
       continue;
     }
     o.step.attach?.(ch);
-    o.step(`집필 중 ${i + 1}/${n} · ${s.title}`, 10 + (70 * ch.stages.filter(x => x.scriptWritten).length) / n, true);
+    o.step(
+      `집필 중 ${i + 1}/${n} · ${s.title}`,
+      10 + (70 * ch.stages.filter(x => storyScriptReady(x)).length) / n,
+      true
+    );
     const prev = StoryRoute.previous(ch, i),
       prevTail = prev
         ? String(prev.post || prev.pre || '')
@@ -78007,8 +78064,8 @@ async function writeStages(ch, o) {
             : relCtx(focus, o.castRefs, 40);
     const cgRule = s.scene?.cgs?.length
       ? '이번 장면의 CG를 이 순서대로 각각 한 번씩 넣는다. ' +
-        JSON.stringify(s.scene.cgs) +
-        ' 각 [CG: 이름]은 같은 pre 또는 post 안에서 [CG 끝]으로 닫는다.'
+        s.scene.cgs.map(name => '[CG: ' + name + ']').join(' → ') +
+        ' 각 시작 태그는 이름을 바꾸지 말고 독립된 줄에 쓴다. 해당 장면 직후 같은 pre 또는 post 안에서 별도 줄 [CG 끝]으로 닫은 뒤 다음 CG를 시작한다.'
       : '장면 구성의 (CG: 이름)을 [CG: 이름]과 [CG 끝]으로 연출한다.';
     const r = await writingStageRequest(
       `【스토리 참조: 스테이지 집필】\n${RULES}\n${sceneContext}${memory}${relationships}\n${STORY_WRITING_RULE}${storyContext({ chapter: ch, index: i, focus })}\n${SCRIPT_FMT}\n\n${o.policy || ''}\n${s.scene ? ch.generationPending?.dir || '' : o.head}\n이야기 제목: ${ch.title}\n한 줄 줄거리: ${ch.logline || ''}\n스테이지 흐름:\n${s.scene ? storyOutline(ch, Math.max(0, i - 2), s.sideOf ? i + 1 : i + 2) : storyOutline(ch)}\n\n지금 쓸 부분: 스테이지 ${i + 1} 「${s.title}」${s.story ? ' — 전투 없는 이야기 스테이지' : ' — 전투 전(pre)과 전투 후(post)'}\n확정된 전투 편성: ${s.story ? '전투 없음' : enemies.map(e => e.name + (e.boss ? ' (보스)' : '')).join(', ') || '저장된 편성 정보 없음'}. 대본에서 전투 대상을 바꾸지 않는다.\n이 스테이지의 장면 구성: ${(s.beats || []).map((b, k) => k + 1 + ') ' + b).join(' ') || '(자유롭게)'}\n${prevTail ? '바로 앞 장면(여기서 이어서 쓴다):\n' + prevTail + '\n' : ''}\n경로: ${s.sideOf ? '선택 사이드 ' + (s.sideContext || '') : '본편'} / 중심인물: ${s.scene?.leads?.join(', ') || '장면에 필요한 인물만'}\n${StoryScenario.sceneRule}\n집필 지침: ${DETAIL_RULE} ${StoryScenario.craft} ${StoryScenario.lengthRule(o.LS, s.scene?.pace)} ${s.story ? '전투가 없으니 pre에 모두 담고 post는 빈 문자열.' : '전투 전은 pre, 전투 후는 post.' + BATTLE_FLOW} ${i === n - 1 ? '마지막 후일담이다. 전투 없이 사건의 결말·인물 반응과 다음 이야기의 여운을 담는다.' : i === n - 2 ? '마지막 보스전이다.' : ''} ${cgRule} 계획의 사건과 결과는 지키고 대사·행동·작은 마찰은 장면에 맞게 창작한다.\n${STORY_RECORD_RULE}\nJSON만 출력: {"pre":"대본","post":"대본","storyRecords":${STORY_RECORD_SCHEMA}}`,
@@ -78017,6 +78074,7 @@ async function writeStages(ch, o) {
       o
     );
     check();
+    if (!r && s.scene?.postRequired && !s.story) throw Error(i + 1 + '번 장면의 전투 전후 대본과 CG를 확인해 주세요.');
     if (!r && s.scene?.cgs?.length)
       throw Error(i + 1 + '번 스테이지의 대본 또는 CG 표시가 빠졌어요. 다시 누르면 이 장면부터 이어 씁니다.');
     if (!r) throw Error('스테이지 ' + (i + 1) + ' 대본 생성에 실패했어요. 다시 누르면 이어서 생성합니다.');
@@ -78036,8 +78094,8 @@ async function writeStages(ch, o) {
     storyStoreRecords(s, r?.storyRecords);
     s.scriptWritten = true;
     o.step(
-      '스테이지 대본 작성 완료 · ' + ch.stages.filter(x => x.scriptWritten).length + '/' + n,
-      10 + (70 * ch.stages.filter(x => x.scriptWritten).length) / n
+      '스테이지 대본 작성 완료 · ' + ch.stages.filter(x => storyScriptReady(x)).length + '/' + n,
+      10 + (70 * ch.stages.filter(x => storyScriptReady(x)).length) / n
     );
     if (o.cache) {
       o.cache[i] = { pre: s.pre, post: s.post, scriptWritten: true, storyRecord: s.storyRecord };
@@ -78337,6 +78395,7 @@ async function aiChapterGen0(dir, n, cast, t, options = {}) {
         ? MAIN_JOB_CONTEXT
         : null);
     const state = mainDraftState(job, dir, counts);
+    state.workId ||= uid();
     if (!job) {
       state.stages = n;
       state.cast = [...cast];
@@ -78435,13 +78494,14 @@ ${enemyChapterDesignRule(k + 1)}${BATTLE_FLOW}\n새로 필요한 배경이 있�
 
     let nb = addLib('bg', r.backgrounds) + addLib('bgm', r.music) + addLib('prop', r.props) + addCGs(chapterCGs),
       nt = 0;
+    state.chapterId = ch.id;
     if (!job) {
-      state.chapterId = ch.id;
       ch.manualDraftKey = state.key;
       mark('prog');
     }
     ch.pickupIds = newc.map(c => c.id);
     ch.generationPending = {
+      workId: state.workId,
       len: SC.len,
       dir,
       newc: newc.map(c => c.id),
@@ -78552,7 +78612,7 @@ async function aiEventGen0(dir, n, mk, cast, t, len, lore, options = {}) {
     if (c.kind !== 'event' || !c.generationPending) return false;
     if (options.resumeId) return c.id === options.resumeId;
     const ev = G.events.find(e => e.chapterId === c.id);
-    return ev && ev.seasonBuild == options.seasonBuild;
+    return !options.draft && options.seasonBuild != null && ev && ev.seasonBuild === options.seasonBuild;
   });
   if (pending) {
     const ev = G.events.find(e => e.chapterId === pending.id);
@@ -78618,11 +78678,18 @@ async function aiEventGen0(dir, n, mk, cast, t, len, lore, options = {}) {
     });
     check();
     step('이벤트 시나리오를 스테이지로 나누는 중…');
-    const r = await aiJSON(
-      `${RULES}\n${loreHint}${rel}\n${STORY_WRITING_RULE}${storyContext({ type, anchor, focus: dir + ' ' + cast.join(' '), plan: true })}\n${SCRIPT_FMT}\n${deep ? '' : THREAD_FMT}\n\n기간 한정 이벤트를 ${deep ? '구성하라. 대본은 뒤에서 스테이지마다 따로 쓰니 지금은 쓰지 않고, 스테이지마다 장면 구성(beats)을 촘촘하고 구체적으로 짠다' : '만들어라'}. 내용: "${dir}". ${cast.length ? '주연: ' + cast.join(', ') + '.' : ''}\n지정된 정사/외전/IF 생성 규칙을 따른다.${BATTLE_FLOW} 인물 관계 기록을 이어받는다(이미 아는 사이를 처음 보는 사이처럼 쓰지 않는다). ${npcRule()}\n${StoryScenario.split(scenario, LS)}\n이벤트 메인 ${n}개와 사이드 1~5개${deep ? '' : `, ${StoryScenario.craft} ${DETAIL_RULE} ${STORY_RECORD_RULE} 빠른 집필에서는 필수 기억을 0~2개로 압축한다.`}, 끝에서 두 번째는 보스전, 마지막은 후일담. ${talkOnlyRule(n, SC.storyRatio)} 음악과 표정 지시를 쓴다. 클로즈업할 새 소품이 있으면 props에 이름과 NovelAI 영어 프롬프트("no humans, object focus"로 시작)를 넣는다.\n${newcRule(ncN, true)}${enemyReuseHint()}\n적은 이름·속성·보스 여부·외형만 정한다(능력치는 시스템이 정한다).\n${enemyChapterDesignRule(Math.max(1, G.chapters.filter(ch => ch.kind === 'main').length))}${deep ? '' : `\n${T('talk')} 대화 1~2개(afterStage는 도착하는 스테이지 번호). ${THREAD_DUP_RULE}\n${REL_RULE} summary에는 이벤트 줄거리를 4~6문장으로.`}\nJSON만 출력: {"title":"","desc":"한두 문장","token":"이벤트 재화 이름","bannerName":"","pickup":["확률 업 ${T('crew')} 이름 1~2명"],"bg":"대표 배경 이름","bgm":"대표 음악 이름","plan":{"location":"","conflict":"","resolution":"","perspective":"","contributions":[],"changes":[]},"newCharacters":[],${NPC_SCHEMA},"storyArc":${STORY_ARC_SCHEMA},"stages":${stageSchema(deep)},"backgrounds":[{"name":"","prompt":""}],"props":[{"name":"","prompt":""}],"music":[{"name":"","prompt":""}]${deep ? '' : `,"threads":[{"char":"","title":"","afterStage":1,"script":""}],"summary":"",${REL_SCHEMA()}`}}`,
-      null,
-      'complex'
-    );
+    const cached = draft?.plan;
+    if (cached) {
+      delete draft.plan;
+      mark('prog');
+    }
+    const r = cached
+      ? clone(cached)
+      : await aiJSON(
+          `${RULES}\n${loreHint}${rel}\n${STORY_WRITING_RULE}${storyContext({ type, anchor, focus: dir + ' ' + cast.join(' '), plan: true })}\n${SCRIPT_FMT}\n${deep ? '' : THREAD_FMT}\n\n기간 한정 이벤트를 ${deep ? '구성하라. 대본은 뒤에서 스테이지마다 따로 쓰니 지금은 쓰지 않고, 스테이지마다 장면 구성(beats)을 촘촘하고 구체적으로 짠다' : '만들어라'}. 내용: "${dir}". ${cast.length ? '주연: ' + cast.join(', ') + '.' : ''}\n지정된 정사/외전/IF 생성 규칙을 따른다.${BATTLE_FLOW} 인물 관계 기록을 이어받는다(이미 아는 사이를 처음 보는 사이처럼 쓰지 않는다). ${npcRule()}\n${StoryScenario.split(scenario, LS)}\n이벤트 메인 ${n}개와 사이드 1~5개${deep ? '' : `, ${StoryScenario.craft} ${DETAIL_RULE} ${STORY_RECORD_RULE} 빠른 집필에서는 필수 기억을 0~2개로 압축한다.`}, 끝에서 두 번째는 보스전, 마지막은 후일담. ${talkOnlyRule(n, SC.storyRatio)} 음악과 표정 지시를 쓴다. 클로즈업할 새 소품이 있으면 props에 이름과 NovelAI 영어 프롬프트("no humans, object focus"로 시작)를 넣는다.\n${newcRule(ncN, true)}${enemyReuseHint()}\n적은 이름·속성·보스 여부·외형만 정한다(능력치는 시스템이 정한다).\n${enemyChapterDesignRule(Math.max(1, G.chapters.filter(ch => ch.kind === 'main').length))}${deep ? '' : `\n${T('talk')} 대화 1~2개(afterStage는 도착하는 스테이지 번호). ${THREAD_DUP_RULE}\n${REL_RULE} summary에는 이벤트 줄거리를 4~6문장으로.`}\nJSON만 출력: {"title":"","desc":"한두 문장","token":"이벤트 재화 이름","bannerName":"","pickup":["확률 업 ${T('crew')} 이름 1~2명"],"bg":"대표 배경 이름","bgm":"대표 음악 이름","plan":{"location":"","conflict":"","resolution":"","perspective":"","contributions":[],"changes":[]},"newCharacters":[],${NPC_SCHEMA},"storyArc":${STORY_ARC_SCHEMA},"stages":${stageSchema(deep)},"backgrounds":[{"name":"","prompt":""}],"props":[{"name":"","prompt":""}],"music":[{"name":"","prompt":""}]${deep ? '' : `,"threads":[{"char":"","title":"","afterStage":1,"script":""}],"summary":"",${REL_SCHEMA()}`}}`,
+          null,
+          'complex'
+        );
     check();
     if (!r || !Array.isArray(r.stages) || !r.stages.length) {
       if (r && t) toast('AI 응답에 스테이지가 없어요');
@@ -78632,8 +78699,15 @@ async function aiEventGen0(dir, n, mk, cast, t, len, lore, options = {}) {
     const eventCGs = StoryScenario.collect(r);
     if (ncN) validatePickupPlan(r.newCharacters, 'event');
     const plan = eventPlanValidate(r, ncN ? r.newCharacters : []);
-    const review = await reviewEventPlan(r, type, ncN ? r.newCharacters : []);
+    const review = (cached && draft?.review) || (await reviewEventPlan(r, type, ncN ? r.newCharacters : []));
     check();
+    if (draft) {
+      draft.plan = clone(r);
+      draft.review = review;
+      mark('prog');
+      await flush();
+      check();
+    }
     const evId = 'ev' + uid(),
       chId = 'evc' + uid(),
       bId = 'b' + uid(),
@@ -78740,8 +78814,11 @@ async function aiEventGen0(dir, n, mk, cast, t, len, lore, options = {}) {
     step.attach(ch);
     step('이벤트 구성 완료', 10);
     if (draft) {
-      draft.chapterId = ch.id;
+      Object.assign(draft, { chapterId: ch.id, eventId: ev.id, bannerId: bId });
+      ch.generationPending.workId = draft.workId;
       delete draft.scenario;
+      delete draft.plan;
+      delete draft.review;
     }
     ch.generationPending.prepareCast = true;
     mark('ch:' + ch.id, 'prog');
@@ -78761,7 +78838,7 @@ async function aiEventGen0(dir, n, mk, cast, t, len, lore, options = {}) {
     }
     const finished = await storyFinish(ch, { step, newc: ncs, src });
     nb += finished.nb;
-    if ((ncs || []).length) await worldFactionSync();
+
     return { ev, nc, ncs, nb, npcs };
   } finally {
     if (t) {
@@ -79217,6 +79294,8 @@ async function buildNewGameDraft(t, draft, sourceProject) {
     if (draft.testCast && DR?.test) await appStorage.discard(NEW_GAME_TEST_PREFIX);
     DR = { key: DK, r: {} };
   }
+  DR.workId ||= uid();
+  DR.r ||= {};
   const saveDR = async () => {
     appStorage.setItem(DRKEY, JSON.stringify(DR));
     await appStorage.drain();
@@ -79971,6 +80050,18 @@ async function buildNewGameDraft(t, draft, sourceProject) {
     r => typeof r?.prologue === 'string' && r.prologue.trim()
   );
   if (!prologue) throw Error('프롤로그 집필에 실패했어요. 다시 시도해 주세요.');
+  const cachedPlan = DR.r.c3b?.chapter;
+  if (cachedPlan) {
+    try {
+      if (!cachedPlan.stages?.length) throw Error('첫 장 구성 누락');
+      cachedPlan.stages = StoryRoute.normalize(cachedPlan.stages, SC.storyRatio, true);
+      StoryScenario.collect(cachedPlan, true);
+    } catch {
+      delete DR.r.c3b;
+      delete DR.r.firstStageScripts;
+      await saveDR();
+    }
+  }
   const resumeFirstPlan = !!DR.r.c3b?.chapter?.stages?.length;
   const scenario = resumeFirstPlan
     ? ''
@@ -80011,7 +80102,7 @@ async function buildNewGameDraft(t, draft, sourceProject) {
     stat(
       '1장 스토리 생성에 실패했어요. 같은 내용으로 다시 누르면 앞 단계(세계관·캐릭터·오프닝)는 건너뛰고 1장만 다시 만들어요. 확인한 세계관·캐릭터·상반신은 유지해요.'
     );
-    return;
+    throw Error('1장 스테이지 구성이 잘못됐어요. 이 단계 다시 시도로 이어서 만들 수 있어요.');
   }
   ng.opening = { lines: strs(c3.opening && c3.opening.lines), prologue: nl(prologue.prologue) };
   const prologueStage = { pre: ng.opening.prologue };
@@ -81913,6 +82004,23 @@ function newGameDraftNoticeHTML() {
     chars = (portrait?.game?.chars || []).filter(c => !c.npc),
     total = chars.length * Math.max(1, (portrait?.styles || []).length);
   const parts = [];
+  if (saved?.r?.c3b?.chapter?.stages?.length && !portrait?.game) {
+    const rows = saved.r.c3b.chapter.stages;
+    if (Array.isArray(rows)) {
+      const count = rows.filter(
+        (s, i) =>
+          s &&
+          storyScriptReady({ story: s.battle === false, scene: StoryScenario.scene(s) }, saved.r.firstStageScripts?.[i])
+      ).length;
+      parts.push(
+        '<div class="panel dr-notice"><b>저장된 새 게임 1장 · 대본 ' +
+          count +
+          '/' +
+          rows.length +
+          '편 완료</b><p>같은 설정으로 새 게임 만들기를 누르면 미완성 장면부터 이어 씁니다.</p></div>'
+      );
+    }
+  }
   if (DR2?.worldReview)
     parts.push(
       `<div class="panel dr-notice"><p><b>AI가 채운 세계관</b> · 세계관·설정·스토리 탭에서 확인하고 고쳐 주세요. 「새 게임 만들기」를 누르면 이 세계관으로 캐릭터부터 이어서 만들어요. 테마·키워드를 바꿨다면 세계관을 다시 만들어 주세요.</p><div class="row"><button class="btn sm ghost" data-act="drworldreset">세계관 다시 만들기</button></div></div>`
@@ -83268,7 +83376,10 @@ async function aiPickupStory(c, lim, link) {
     3,
     false,
     [c.name],
-    null
+    null,
+    undefined,
+    undefined,
+    { pickupBannerId: b.id, pickupId: c.id, keepBanner: !link }
   );
   if (!res) return null;
   const ev = res.ev,
@@ -83393,22 +83504,25 @@ async function seasonStart(type, notes, schedule) {
   mark('prog');
 }
 const SEASON_EVENT_ACTIVE = new WeakSet();
-async function seasonEnsureEvent(notes) {
+async function seasonEnsureEvent(notes, workId) {
   const game = G;
   if (SEASON_EVENT_ACTIVE.has(game)) return;
   SEASON_EVENT_ACTIVE.add(game);
   try {
-    await seasonRunEvent(notes);
+    await seasonRunEvent(notes, workId);
   } finally {
     SEASON_EVENT_ACTIVE.delete(game);
   }
 }
-async function seasonRunEvent(notes) {
+async function seasonRunEvent(notes, workId) {
   const game = G,
     project = PJ().active,
     L = P().live,
     j = L.eventSeasonBuild,
     s = L.season;
+  const tasks = j ? StoryWork.jobs().filter(x => x.seasonBuild === j.start && (!workId || x.workId === workId)) : [];
+  const task = tasks.find(x => game.chapters.some(c => c.id === x.chapterId && c.generationPending)) || tasks[0];
+  if (workId && !task) return;
   if (
     !SAMPLE ||
     !j ||
@@ -83416,7 +83530,7 @@ async function seasonRunEvent(notes) {
     EVENT_STORY_ACTIVE.has(G) ||
     s?.type !== 'event' ||
     j.start !== s.start ||
-    j.status === 'done' ||
+    (!task && j.status === 'done') ||
     (j.status === 'failed' && Date.now() - j.at < 60000)
   )
     return;
@@ -83427,13 +83541,17 @@ async function seasonRunEvent(notes) {
     await flush();
     if (G !== game || PJ().active !== project || L.eventSeasonBuild !== j || L.season?.start !== j.start) return;
     if (LIVE_RUN) liveBar('이벤트 시즌: 새 이벤트를 만드는 중…');
-    const saved = G.events.find(e => e.seasonBuild === j.start);
+    const saved =
+      !task &&
+      G.events.find(
+        e => e.seasonBuild === j.start && G.chapters.some(c => c.id === e.chapterId && !c.generationPending)
+      );
     const pending = saved && G.chapters.find(c => c.id === saved.chapterId && c.generationPending);
     const res =
       saved && !pending
         ? { ev: saved }
-        : await aiEventGen('', 4, true, [], null, undefined, undefined, { seasonBuild: j.start });
-    if (G !== game || PJ().active !== project) return;
+        : await aiEventGen('', 4, true, [], null, undefined, undefined, { seasonBuild: j.start, workId: task?.workId });
+    if (G !== game || PJ().active !== project || L.eventSeasonBuild !== j || L.season?.start !== j.start) return;
     if (!res?.ev) throw Error('이벤트 응답이 비었어요.');
     const ev = res.ev,
       nb = G.banners.find(x => x.id === ev.bannerId);
@@ -83455,7 +83573,7 @@ async function seasonRunEvent(notes) {
         if (b && !before.keepBanner) b.active = false;
       }
     ev.active = true;
-    if (L.seasonStoryDraft?.seasonBuild === j.start) delete L.seasonStoryDraft;
+
     j.status = 'done';
     delete j.error;
     notes.push('새 이벤트 「' + ev.title + '」 개최');
@@ -83681,7 +83799,13 @@ function livePendingWork() {
     const head = typeof mainJobHead === 'function' ? mainJobHead() : null;
     if (head && !head.j.paused && head.j.status !== 'done') work.push('메인 장 스테이지 작성');
     const ev = L.eventSeasonBuild;
-    if (ev && !ev.paused && L.season.type === 'event' && ev.start === L.season.start && ev.status !== 'done')
+    if (
+      ev &&
+      !ev.paused &&
+      L.season.type === 'event' &&
+      ev.start === L.season.start &&
+      (ev.status !== 'done' || StoryWork.jobs().some(j => j.seasonBuild === ev.start))
+    )
       work.push('이벤트 시즌 새 이벤트');
   }
   if (!on.season && due('week') && on.event) work.push('새 이벤트');
@@ -95113,13 +95237,16 @@ JSON만 출력: {"prompt":"..."}`,
     case 'seasontog':
       toast('시즌 순서는 고정되어 있어요');
       break;
+    case 'storywork':
+      await StoryWork.handle(t.dataset.work, t.dataset.op);
+      break;
     case 'storyretry': {
       if (t.disabled) break;
       const label = t.textContent;
       t.disabled = true;
       t.textContent = '이어 쓰는 중…';
       try {
-        await mainJobRetry(t.dataset.job, t.dataset.ch);
+        await mainJobRetry(t.dataset.job, t.dataset.ch, t.dataset.work);
       } finally {
         if (t.isConnected) {
           t.disabled = false;
@@ -96291,21 +96418,50 @@ async function handleStoryAndAuthoringAction(a, t, id, p, e) {
         )
         .filter(Boolean)
         .join('\n');
-      const r = await aiJSON(
-        `${RULES}\n${event ? eventGenerationRules(eventType(ch0), direction, ch0) : ctx(false, focus) + storyMemo(ch0, focus)}\n${STORY_WRITING_RULE}${storyContext({ chapter: ch0, index: j, focus })}\n${SCRIPT_FMT}\n\n아래는 「${ch0.title}」 스테이지 ${j + 1} 「${s0.title}」의 대본이다. ${rewrite ? '작가의 고정 설정과 새 전개에 맞게 이 스테이지만 다시 써라. 기존 전투 편성·자료 이름을 지킨다. 이번 집필 요청: ' + (direction || '없음') : '사건 순서·선택지·지시(배경·음악·CG·소품·톡·효과)·결말은 그대로 두고 디테일을 보강해 다시 써라. 중요한 변화와 갈등을 깊게 쓰고 불필요한 대사는 줄인다.'} ${DETAIL_RULE} ${StoryScenario.craft} ${StoryScenario.sceneRule} ${s0.sideOf ? '사이드 관점: ' + (s0.sideContext || '') : '메인 흐름을 유지한다.'}\n${nb}\n${s0.story ? '전투 없는 스테이지라서 pre 하나에 모두 담고 post는 빈 문자열로 둔다.' : 'pre는 전투 직전에서 끝나고, post는 전투 직후부터 시작한다.'}\n[pre]\n${s0.pre || ''}\n[post]\n${s0.post || ''}\n${STORY_RECORD_RULE}\nJSON만 출력: {"pre":"","post":"","storyRecords":${STORY_RECORD_SCHEMA}}`,
-        t,
-        'complex'
-      );
-      if (G !== game || PJ().active !== project || chDraft !== ch0 || !t.isConnected) break;
-      if (r && String(r.pre || '').trim()) {
+      const inputs = ['pre', 'post', 'hint'].map(k => $('#st_' + k + '_' + j)),
+        values = inputs.map(el => el?.value),
+        before = JSON.stringify(s0);
+      const current = () =>
+        G === game &&
+        PJ().active === project &&
+        chDraft === ch0 &&
+        ch0.stages[j] === s0 &&
+        t.isConnected &&
+        JSON.stringify(s0) === before &&
+        inputs.every((el, i) => !el || (el.isConnected && el.value === values[i]));
+      if (t.disabled) break;
+      t.disabled = true;
+      let r;
+      try {
+        r = await writingStageRequest(
+          `${RULES}\n${event ? eventGenerationRules(eventType(ch0), direction, ch0) : ctx(false, focus) + storyMemo(ch0, focus)}\n${STORY_WRITING_RULE}${storyContext({ chapter: ch0, index: j, focus })}\n${SCRIPT_FMT}\n\n아래는 「${ch0.title}」 스테이지 ${j + 1} 「${s0.title}」의 대본이다. ${rewrite ? '작가의 고정 설정과 새 전개에 맞게 이 스테이지만 다시 써라. 기존 전투 편성·자료 이름을 지킨다. 이번 집필 요청: ' + (direction || '없음') : '사건 순서·선택지·지시(배경·음악·CG·소품·톡·효과)·결말은 그대로 두고 디테일을 보강해 다시 써라. 중요한 변화와 갈등을 깊게 쓰고 불필요한 대사는 줄인다.'} ${DETAIL_RULE} ${StoryScenario.craft} ${StoryScenario.sceneRule} ${s0.sideOf ? '사이드 관점: ' + (s0.sideContext || '') : '메인 흐름을 유지한다.'}\n${nb}\n${s0.story ? '전투 없는 스테이지라서 pre 하나에 모두 담고 post는 빈 문자열로 둔다.' : 'pre는 전투 직전에서 끝나고, post는 전투 직후부터 시작한다.'}\n[pre]\n${s0.pre || ''}\n[post]\n${s0.post || ''}\n${STORY_RECORD_RULE}\nJSON만 출력: {"pre":"","post":"","storyRecords":${STORY_RECORD_SCHEMA}}` +
+            '\n필수 CG를 아래 순서대로 각각 한 번씩 사용하고 같은 구간에서 [CG 끝]으로 닫는다. ' +
+            (s0.scene?.cgs || []).map(n => '[CG: ' + n + ']').join(' '),
+          ch0,
+          j,
+          { current }
+        );
+      } finally {
+        t.disabled = false;
+      }
+      if (!current()) {
+        if (t.isConnected) toast('편집 내용이 바뀌어 응답을 적용하지 않았어요.');
+        break;
+      }
+      if (!r) {
+        toast('대본이나 CG 표시가 빠져 기존 내용을 유지했어요.');
+        break;
+      }
+      if (!StoryScenario.validScript(s0, { pre: r.pre, post: s0.story || rewrite ? r.post : r.post || s0.post })) {
+        toast('대본과 CG 구성이 달라 원본을 유지했어요.');
+        break;
+      }
+      {
         s0.pre = nl(s0.story ? [r.pre, r.post].filter(Boolean).join('\n') : r.pre);
         s0.post = s0.story ? '' : rewrite ? nl(r.post) : nl(r.post) || s0.post;
         storyStoreRecords(s0, r.storyRecords);
-        const sh = $('#modal .sheet'),
-          sc = sh ? sh.scrollTop : 0;
-        openChEdit();
-        const sh2 = $('#modal .sheet');
-        if (sh2) sh2.scrollTop = sc;
+        if (inputs[0]) inputs[0].value = s0.pre;
+        if (inputs[1]) inputs[1].value = s0.post;
         toast('대본 초안을 만들었어요. 확인한 뒤 저장해 주세요.');
       }
       break;
@@ -96922,47 +97078,58 @@ async function handleStoryAndAuthoringAction(a, t, id, p, e) {
   }
 }
 
-function storyReplaceEvent(res, draft) {
+function storyReplaceEvent(res, draft, game = G) {
   const { replaceId, oldId, dir, n, len } = draft;
-  const ev = G.events.find(x => x.id === replaceId && x.chapterId === oldId),
-    oldCh = G.chapters.find(x => x.id === oldId);
+  const ev = game.events.find(x => x.id === replaceId && x.chapterId === oldId),
+    oldCh = game.chapters.find(x => x.id === oldId);
   if (!ev || !oldCh) throw Error('교체할 기존 이벤트가 바뀌었어요.');
   const ne = res.ev,
-    nch = G.chapters.find(c => c.id === ne.chapterId);
+    nch = game.chapters.find(c => c.id === ne.chapterId);
   if (!nch || nch === oldCh) throw Error('새 이벤트 장을 찾지 못했어요.');
   // 예전 스토리에서 생긴 것(톡·도감·CG·관계·아직 보유하지 않은 인물·배포 캐릭터)은 정리해요. 새 스토리에도 나오는 CG는 남아요
-  const oldGift = ev.gift;
-  storyPurge(
-    storyLinks(
-      oldCh.stages.map(s0 => s0.id),
-      oldCh,
-      ev
-    ),
-    { threads: 1, codex: 1, libs: 1, rels: 1, chars: 1 }
+  const oldGift = ev.gift,
+    lookup = id => game.chars.find(c => c.id === id);
+  const links = storyLinks(
+    oldCh.stages.map(s0 => s0.id),
+    oldCh,
+    ev
   );
-  const kb = G.banners.find(b => b.id === ev.bannerId),
-    nb = G.banners.find(b => b.id === ne.bannerId),
-    keepPU = ev.pickupFor && charById(ev.pickupFor) ? [ev.pickupFor] : [];
-  if (kb && nb) kb.pickup = [...new Set([...keepPU, ...(nb.pickup || [])])].filter(x => charById(x)).slice(0, 3);
-  else if (kb) kb.pickup = (kb.pickup || []).filter(x => charById(x) && x !== oldGift);
+  links.chars = links.chars.filter(
+    c =>
+      c.id !== ev.pickupFor &&
+      !game.chapters.some(x => x !== oldCh && x.recruits?.includes(c.id)) &&
+      !game.banners.some(b => b.id !== ev.bannerId && b.pickup?.includes(c.id)) &&
+      !game.events.some(e => e !== ev && e.gift === c.id)
+  );
+  if (oldCh.title === nch.title) {
+    links.rels = links.rels.filter(r => links.ids.includes(r.stage));
+    links.src = [];
+  }
+  storyPurge(links, { threads: 1, codex: 1, libs: 1, rels: 1, chars: 1 }, game);
+  const kb = game.banners.find(b => b.id === ev.bannerId),
+    nb = game.banners.find(b => b.id === ne.bannerId),
+    keepPU = ev.pickupFor && lookup(ev.pickupFor) ? [ev.pickupFor] : [];
+  if (kb && nb) kb.pickup = [...new Set([...keepPU, ...(nb.pickup || [])])].filter(x => lookup(x)).slice(0, 3);
+  else if (kb) kb.pickup = (kb.pickup || []).filter(x => lookup(x) && x !== oldGift);
   ev.gift = ne.gift || '';
   if (kb && ne.desc && !ev.pickupFor) kb.desc = String(ne.desc);
   // 새 장을 이 이벤트에 옮기고, 새로 생긴 이벤트·배너는 지워요(배너·교환소·토큰은 그대로)
   nch.ord = oldCh.ord;
   nch.eventId = ev.id;
-  G.chapters = G.chapters.filter(c => c !== oldCh);
-  G.threads = G.threads.filter(t => !(t.trigger && oldCh.stages.some(s0 => s0.id === t.trigger.value)));
+  game.chapters = game.chapters.filter(c => c !== oldCh);
+  game.threads = game.threads.filter(t => !(t.trigger && oldCh.stages.some(s0 => s0.id === t.trigger.value)));
   oldCh.stages.forEach(s0 => {
-    delete P().cleared[s0.id];
+    delete game.prog.cleared[s0.id];
   });
   ev.chapterId = nch.id;
   ev.title = ne.title;
   ev.desc = ne.desc;
   ev.gen = { dir, n, len, lore: loreOf(ev) };
-  G.events = G.events.filter(x => x !== ne);
-  G.banners = G.banners.filter(b => b.id !== ne.bannerId);
-  markAll();
-  mark('prog');
+  game.events = game.events.filter(x => x !== ne);
+  if (ne.bannerId) game.banners = game.banners.filter(b => b.id !== ne.bannerId);
+  for (const key of ['eventFacts', 'ifStories']) if (game.meta[key]) delete game.meta[key][oldId];
+  for (const key of ['storyType', 'anchor', 'plan']) if (ne[key] != null) ev[key] = ne[key];
+  if (game.prog.curBanner === ne.bannerId) game.prog.curBanner = ev.bannerId;
 
   res.ev = ev;
 }
@@ -100577,7 +100744,7 @@ async function handleEconomyAction(a, t, id, p, e) {
       const c = charById(id);
       if (c) {
         toast('픽업 스토리를 다시 만들어요');
-        puStoryBg(
+        await puStoryBg(
           c,
           false,
           G.banners.find(x => x.id === t.dataset.b)
@@ -101819,7 +101986,7 @@ async function handleOperationsAndCheatsAction(a, t) {
 }
 
 
-const APP_ACTION_HANDLERS=Object.freeze({"gateyes":handleSetupAction,"gateno":handleSetupAction,"titletap":handleSetupAction,"swnext":handleSetupAction,"swaddai":handleSetupAction,"swprev":handleSetupAction,"swlink":handleSetupAction,"swskipall":handleSetupAction,"swgenre":handleSetupAction,"swgo1":handleSetupAction,"swpjgo":handleSetupAction,"swpjnew":handleSetupAction,"swsub":handleSetupAction,"swdone":handleSetupAction,"swstytest":handleSetupAction,"swtestai":handleSetupAction,"swtestnai":handleSetupAction,"title":handleSetupAction,"swpreset":handleSetupAction,"sweepcount":handleSetupAction,"sweepok":handleSetupAction,"sweep":handleSetupAction,"swdraft":handleSetupAction,"swpjdraft":handleSetupAction,"titlesnd":handleSetupAction,"prepopen":handleNavigationAndToolsAction,"rebal":handleNavigationAndToolsAction,"a2hs":handleNavigationAndToolsAction,"cdart":handleNavigationAndToolsAction,"bswipe":handleNavigationAndToolsAction,"lktake":handleNavigationAndToolsAction,"artgo":handleNavigationAndToolsAction,"artalways":handleNavigationAndToolsAction,"bpgo":handleNavigationAndToolsAction,"bpbg":handleNavigationAndToolsAction,"bpskip":handleNavigationAndToolsAction,"bpleave":handleNavigationAndToolsAction,"prepgo":handleNavigationAndToolsAction,"prepstop":handleNavigationAndToolsAction,"prepnever":handleNavigationAndToolsAction,"opnext":handleNavigationAndToolsAction,"pfdraw":handleNavigationAndToolsAction,"pfsave":handleNavigationAndToolsAction,"go":handleNavigationAndToolsAction,"close":handleNavigationAndToolsAction,"goback":handleNavigationAndToolsAction,"lbhide":handleNavigationAndToolsAction,"lbshow":handleNavigationAndToolsAction,"poke":handleNavigationAndToolsAction,"lbbgdel":handleNavigationAndToolsAction,"altnew":handleNavigationAndToolsAction,"scggen":handleNavigationAndToolsAction,"scgdel":handleNavigationAndToolsAction,"scgtest":handleNavigationAndToolsAction,"ilgen":handleNavigationAndToolsAction,"vncgview":handleNavigationAndToolsAction,"cgview":handleNavigationAndToolsAction,"cguse":handleNavigationAndToolsAction,"cgstage":handleNavigationAndToolsAction,"ildel":handleNavigationAndToolsAction,"ailog":handleNavigationAndToolsAction,"ailogcopy":handleNavigationAndToolsAction,"ailogclear":handleNavigationAndToolsAction,"artcopy":handleNavigationAndToolsAction,"artclear":handleNavigationAndToolsAction,"pthumbset":handleNavigationAndToolsAction,"pthumbcrew":handleNavigationAndToolsAction,"pthumbpick":handleNavigationAndToolsAction,"pthumbview":handleNavigationAndToolsAction,"avdel":handleNavigationAndToolsAction,"addchar-open":handleNavigationAndToolsAction,"addchar-hand":handleNavigationAndToolsAction,"addchar-ai":handleNavigationAndToolsAction,"copy":handleNavigationAndToolsAction,"copyfield":handleNavigationAndToolsAction,"playep":handleNavigationAndToolsAction,"mapedit":handleNavigationAndToolsAction,"locked":handleNavigationAndToolsAction,"sq":handleNavigationAndToolsAction,"discover":handleNavigationAndToolsAction,"ghist":handleNavigationAndToolsAction,"vnnext":handleNavigationAndToolsAction,"vnpick":handleNavigationAndToolsAction,"vnauto":handleNavigationAndToolsAction,"vnskip":handleNavigationAndToolsAction,"vnlog":handleNavigationAndToolsAction,"bquit":handleNavigationAndToolsAction,"skill":handleNavigationAndToolsAction,"bretry":handleNavigationAndToolsAction,"flip":handleNavigationAndToolsAction,"flipall":handleNavigationAndToolsAction,"gcskip":handleNavigationAndToolsAction,"closepull":handleNavigationAndToolsAction,"sdelno":handleNavigationAndToolsAction,"sdelgo":handleNavigationAndToolsAction,"saveopening":handleNavigationAndToolsAction,"aiopening":handleNavigationAndToolsAction,"savelib":handleNavigationAndToolsAction,"dellib":handleNavigationAndToolsAction,"ailib":handleNavigationAndToolsAction,"aichar-open":handleNavigationAndToolsAction,"newpu":handleNavigationAndToolsAction,"newpu-hand":handleNavigationAndToolsAction,"newpu-ai":handleNavigationAndToolsAction,"aichar":handleNavigationAndToolsAction,"nextneedai":handleNavigationAndToolsAction,"testai":handleNavigationAndToolsAction,"cplogin":handleNavigationAndToolsAction,"saload":handleNavigationAndToolsAction,"seasoninfo":handleNavigationAndToolsAction,"seasontog":handleNavigationAndToolsAction,"seasonskip":handleNavigationAndToolsAction,"liveentry":handleNavigationAndToolsAction,"livenow":handleNavigationAndToolsAction,"livetog":handleNavigationAndToolsAction,"enh":handleNavigationAndToolsAction,"enhmax":handleNavigationAndToolsAction,"lb":handleNavigationAndToolsAction,"wup":handleNavigationAndToolsAction,"skvclear":handleNavigationAndToolsAction,"aiskin":handleNavigationAndToolsAction,"skpredo":handleNavigationAndToolsAction,"skpcancel":handleNavigationAndToolsAction,"skpok":handleNavigationAndToolsAction,"bnfac":handleNavigationAndToolsAction,"bnid":handleNavigationAndToolsAction,"bnup":handleNavigationAndToolsAction,"bnsave":handleNavigationAndToolsAction,"bndel":handleNavigationAndToolsAction,"dsauto":handleNavigationAndToolsAction,"dsclr":handleNavigationAndToolsAction,"pgetall":handleNavigationAndToolsAction,"dsel":handleNavigationAndToolsAction,"mget":handleNavigationAndToolsAction,"pget":handleNavigationAndToolsAction,"logoprev":handleNavigationAndToolsAction,"logoprevclose":handleNavigationAndToolsAction,"newgame-open":handleNavigationAndToolsAction,"aievent-open":handleNavigationAndToolsAction,"aievent":handleNavigationAndToolsAction,"sfxplay":handleNavigationAndToolsAction,"sfxgen":handleNavigationAndToolsAction,"sfxall":handleNavigationAndToolsAction,"vtest":handleNavigationAndToolsAction,"dsopen":handleNavigationAndToolsAction,"dssave":handleNavigationAndToolsAction,"dsai":handleNavigationAndToolsAction,"shareopen":handleNavigationAndToolsAction,"sharego":handleNavigationAndToolsAction,"fbopen":handleNavigationAndToolsAction,"fbissue":handleNavigationAndToolsAction,"fbpost":handleNavigationAndToolsAction,"fbstar":handleNavigationAndToolsAction,"fbsend":handleNavigationAndToolsAction,"guidecopy":handleNavigationAndToolsAction,"skbdraw":handleNavigationAndToolsAction,"skbbuy":handleNavigationAndToolsAction,"reroll0":handleNavigationAndToolsAction,"cachewipe":handleNavigationAndToolsAction,"generationreserve":handleNavigationAndToolsAction,"economy-mode-open":handleNavigationAndToolsAction,"economy-mode-pick":handleNavigationAndToolsAction,"economy-mode-confirm":handleNavigationAndToolsAction,"game-rules-open":handleNavigationAndToolsAction,"game-rules-confirm":handleNavigationAndToolsAction,"storyretry":handleNavigationAndToolsAction,"storyrevealchars":handleNavigationAndToolsAction,"storydiscard":handleNavigationAndToolsAction,"genstop":handleNavigationAndToolsAction,"cgcheat":handleNavigationAndToolsAction,"mailopen":handleMailAction,"mailview":handleMailAction,"mailget":handleMailAction,"mailall":handleMailAction,"mailclean":handleMailAction,"maildel":handleMailAction,"cxcat":handleStoryAndAuthoringAction,"cxview":handleStoryAndAuthoringAction,"cxadd":handleStoryAndAuthoringAction,"relopen":handleStoryAndAuthoringAction,"relgo":handleStoryAndAuthoringAction,"relseed":handleStoryAndAuthoringAction,"reladd":handleStoryAndAuthoringAction,"reledit":handleStoryAndAuthoringAction,"relsave":handleStoryAndAuthoringAction,"reldel":handleStoryAndAuthoringAction,"relundo":handleStoryAndAuthoringAction,"relrebuild":handleStoryAndAuthoringAction,"cxedit":handleStoryAndAuthoringAction,"cxsave":handleStoryAndAuthoringAction,"cxdel":handleStoryAndAuthoringAction,"cxnote":handleStoryAndAuthoringAction,"cxdisc":handleStoryAndAuthoringAction,"cxdeep":handleStoryAndAuthoringAction,"cxreadall":handleStoryAndAuthoringAction,"opening-play":handleStoryAndAuthoringAction,"charstep":handleStoryAndAuthoringAction,"char":handleStoryAndAuthoringAction,"evspoke":handleStoryAndAuthoringAction,"evreroll":handleStoryAndAuthoringAction,"stamopen":handleStoryAndAuthoringAction,"stamfill":handleStoryAndAuthoringAction,"stamtog":handleStoryAndAuthoringAction,"scimg":handleStoryAndAuthoringAction,"charedit":handleStoryAndAuthoringAction,"charnew":handleStoryAndAuthoringAction,"savechar":handleStoryAndAuthoringAction,"delchar":handleStoryAndAuthoringAction,"epedit":handleStoryAndAuthoringAction,"saveep":handleStoryAndAuthoringAction,"delep":handleStoryAndAuthoringAction,"aiep":handleStoryAndAuthoringAction,"thedit":handleStoryAndAuthoringAction,"saveth":handleStoryAndAuthoringAction,"delth":handleStoryAndAuthoringAction,"aithread":handleStoryAndAuthoringAction,"ststory":handleStoryAndAuthoringAction,"story":handleStoryAndAuthoringAction,"chedit":handleStoryAndAuthoringAction,"addstage":handleStoryAndAuthoringAction,"delstage":handleStoryAndAuthoringAction,"savech":handleStoryAndAuthoringAction,"stdetail":handleStoryAndAuthoringAction,"strewrite":handleStoryAndAuthoringAction,"delch":handleStoryAndAuthoringAction,"world-open":handleStoryAndAuthoringAction,"saveworld":handleStoryAndAuthoringAction,"aiworld":handleStoryAndAuthoringAction,"opening-edit":handleStoryAndAuthoringAction,"aichapter-open":handleStoryAndAuthoringAction,"aichapter":handleStoryAndAuthoringAction,"reload":handleStoryAndAuthoringAction,"evopen":handleStoryAndAuthoringAction,"evbuy":handleStoryAndAuthoringAction,"evedit":handleStoryAndAuthoringAction,"evsave":handleStoryAndAuthoringAction,"evdel":handleStoryAndAuthoringAction,"dreroll":handleStoryAndAuthoringAction,"meta-open":handleStoryAndAuthoringAction,"metasave":handleStoryAndAuthoringAction,"draft-open":handleStoryAndAuthoringAction,"drlib":handleStoryAndAuthoringAction,"drlibsave":handleStoryAndAuthoringAction,"drlibload":handleStoryAndAuthoringAction,"drreuseoff":handleStoryAndAuthoringAction,"drxcur":handleStoryAndAuthoringAction,"drxlib":handleStoryAndAuthoringAction,"drxcopy":handleStoryAndAuthoringAction,"drxfile":handleStoryAndAuthoringAction,"drxback":handleStoryAndAuthoringAction,"drimport":handleStoryAndAuthoringAction,"drigo":handleStoryAndAuthoringAction,"drifile":handleStoryAndAuthoringAction,"drlibdel":handleStoryAndAuthoringAction,"drtab":handleStoryAndAuthoringAction,"drcadd":handleStoryAndAuthoringAction,"drcdel":handleStoryAndAuthoringAction,"drmode":handleStoryAndAuthoringAction,"drpresetopen":handleStoryAndAuthoringAction,"drpreset":handleStoryAndAuthoringAction,"drautoex":handleStoryAndAuthoringAction,"drpfdraw":handleStoryAndAuthoringAction,"drpfclear":handleStoryAndAuthoringAction,"drcfill":handleStoryAndAuthoringAction,"drpolish":handleStoryAndAuthoringAction,"drharmony":handleStoryAndAuthoringAction,"drdedup":handleStoryAndAuthoringAction,"drundo":handleStoryAndAuthoringAction,"drpreview":handleStoryAndAuthoringAction,"drclear":handleStoryAndAuthoringAction,"drmanual":handleStoryAndAuthoringAction,"drmake":handleStoryAndAuthoringAction,"drtestcast":handleStoryAndAuthoringAction,"drworldreset":handleStoryAndAuthoringAction,"drprogressdrop":handleStoryAndAuthoringAction,"drtestdrop":handleStoryAndAuthoringAction,"charregen":handleStoryAndAuthoringAction,"cheat2":handleStoryAndAuthoringAction,"cheat":handleStoryAndAuthoringAction,"charfill":handleSettingsAndAudioAction,"pxopen":handleSettingsAndAudioAction,"pxsave":handleSettingsAndAudioAction,"pxtest":handleSettingsAndAudioAction,"appre":handleSettingsAndAudioAction,"setname0":handleSettingsAndAudioAction,"setname":handleSettingsAndAudioAction,"playmode":handleSettingsAndAudioAction,"sttab":handleSettingsAndAudioAction,"chapter-json":handleSettingsAndAudioAction,"setsec":handleSettingsAndAudioAction,"apnew":handleSettingsAndAudioAction,"apedit":handleSettingsAndAudioAction,"apsave":handleSettingsAndAudioAction,"apdel":handleSettingsAndAudioAction,"apuse":handleSettingsAndAudioAction,"apfb":handleSettingsAndAudioAction,"aptest":handleSettingsAndAudioAction,"llmopen":handleSettingsAndAudioAction,"llmsave":handleSettingsAndAudioAction,"llmtog":handleSettingsAndAudioAction,"llmclear":handleSettingsAndAudioAction,"llmpadd":handleSettingsAndAudioAction,"llmpedit":handleSettingsAndAudioAction,"llmpdel":handleSettingsAndAudioAction,"llmpcopy":handleSettingsAndAudioAction,"llmpimport":handleSettingsAndAudioAction,"sndopen":handleSettingsAndAudioAction,"vclearall":handleSettingsAndAudioAction,"vprebuild":handleSettingsAndAudioAction,"sndsave":handleSettingsAndAudioAction,"fishtest":handleSettingsAndAudioAction,"voice":handleSettingsAndAudioAction,"vclear":handleSettingsAndAudioAction,"vsearch":handleSettingsAndAudioAction,"vsai":handleSettingsAndAudioAction,"vsplay":handleSettingsAndAudioAction,"vstry":handleSettingsAndAudioAction,"vspick":handleSettingsAndAudioAction,"vsetid":handleSettingsAndAudioAction,"elcompose":handleSettingsAndAudioAction,"syopen":handleStorageAndSharingAction,"sylink":handleStorageAndSharingAction,"sypush":handleStorageAndSharingAction,"sypushf":handleStorageAndSharingAction,"sypull":handleStorageAndSharingAction,"sysave":handleStorageAndSharingAction,"bkgo":handleStorageAndSharingAction,"bkshare":handleStorageAndSharingAction,"pickgame":handleStorageAndSharingAction,"pcopen":handleStorageAndSharingAction,"syoff":handleStorageAndSharingAction,"pcsave":handleStorageAndSharingAction,"pcmediaretry":handleStorageAndSharingAction,"pcoff":handleStorageAndSharingAction,"pcpush":handleStorageAndSharingAction,"pcpushf":handleStorageAndSharingAction,"pcpullgo":handleStorageAndSharingAction,"pchist":handleStorageAndSharingAction,"pchistgo":handleStorageAndSharingAction,"pcpull":handleStorageAndSharingAction,"resetth":handleStorageAndSharingAction,"exportfile":handleStorageAndSharingAction,"importfile":handleStorageAndSharingAction,"pj-open":handleStorageAndSharingAction,"pjswitch":handleStorageAndSharingAction,"pjdel":handleStorageAndSharingAction,"pjblank":handleStorageAndSharingAction,"pubopen":handleStorageAndSharingAction,"pubgo":handleStorageAndSharingAction,"pubcopy":handleStorageAndSharingAction,"pubcopy2":handleStorageAndSharingAction,"subadd":handleStorageAndSharingAction,"subgo":handleStorageAndSharingAction,"subcheck":handleStorageAndSharingAction,"subapply":handleStorageAndSharingAction,"subskip":handleStorageAndSharingAction,"subcopy":handleStorageAndSharingAction,"subleave":handleStorageAndSharingAction,"pjreroll":handleStorageAndSharingAction,"pjdraftx":handleStorageAndSharingAction,"backup":handleStorageAndSharingAction,"importbk":handleStorageAndSharingAction,"reset":handleStorageAndSharingAction,"world-restart-open":handleStorageAndSharingAction,"release-history-open":handleStorageAndSharingAction,"release-history-save":handleStorageAndSharingAction,"historical-character-open":handleStorageAndSharingAction,"historical-character-pick":handleStorageAndSharingAction,"raidgo":handleCombatAndFormationAction,"raidstart":handleCombatAndFormationAction,"rgnew":handleCombatAndFormationAction,"rfslot":handleCombatAndFormationAction,"rffil":handleCombatAndFormationAction,"rfauto":handleCombatAndFormationAction,"rfclr":handleCombatAndFormationAction,"rfpick":handleCombatAndFormationAction,"rfgo":handleCombatAndFormationAction,"rgnode":handleCombatAndFormationAction,"rgskip":handleCombatAndFormationAction,"rgrelic":handleCombatAndFormationAction,"dgmove":handleCombatAndFormationAction,"dgdown":handleCombatAndFormationAction,"rgcard":handleCombatAndFormationAction,"rgrest":handleCombatAndFormationAction,"rgupg":handleCombatAndFormationAction,"rgrm":handleCombatAndFormationAction,"rgdeck":handleCombatAndFormationAction,"cbplay":handleCombatAndFormationAction,"cbsel":handleCombatAndFormationAction,"cbult":handleCombatAndFormationAction,"cbend":handleCombatAndFormationAction,"cbtgt":handleCombatAndFormationAction,"cbdeck":handleCombatAndFormationAction,"cbquit":handleCombatAndFormationAction,"rgsave":handleCombatAndFormationAction,"rgleave":handleCombatAndFormationAction,"rgquit":handleCombatAndFormationAction,"opskip":handleCombatAndFormationAction,"stage":handleCombatAndFormationAction,"sortie":handleCombatAndFormationAction,"bauto":handleCombatAndFormationAction,"bspeed":handleCombatAndFormationAction,"bdone":handleCombatAndFormationAction,"opsch":handleCombatAndFormationAction,"opsback":handleCombatAndFormationAction,"fsq":handleCombatAndFormationAction,"fpick":handleCombatAndFormationAction,"fsl":handleCombatAndFormationAction,"fauto":handleCombatAndFormationAction,"ffil":handleCombatAndFormationAction,"fsave":handleCombatAndFormationAction,"fpre":handleCombatAndFormationAction,"farmgo":handleCombatAndFormationAction,"farmstart":handleCombatAndFormationAction,"raidreset":handleCombatAndFormationAction,"raidnext":handleCombatAndFormationAction,"raidrewards":handleCombatAndFormationAction,"battleloadretry":handleCombatAndFormationAction,"battleloadback":handleCombatAndFormationAction,"rgsweep":handleCombatAndFormationAction,"webupdcheck":handleUpdatesAction,"webupdgo":handleUpdatesAction,"webupdskip":handleUpdatesAction,"updel":handleUpdatesAction,"upd-open":handleUpdatesAction,"updcheck":handleUpdatesAction,"updget":handleUpdatesAction,"updskip":handleUpdatesAction,"apkget":handleUpdatesAction,"relnotes":handleUpdatesAction,"uprollback":handleUpdatesAction,"upbuiltin":handleUpdatesAction,"basicfx":handleCharactersAction,"basicfxcolor":handleCharactersAction,"basicfxpreview":handleCharactersAction,"basicfxsave":handleCharactersAction,"basicfxreset":handleCharactersAction,"csframe":handleCharactersAction,"cspoke":handleCharactersAction,"cstab":handleCharactersAction,"upgen":handleCharactersAction,"gift":handleCharactersAction,"giftgive":handleCharactersAction,"ainai":handleCharactersAction,"ailines":handleCharactersAction,"ailinesmore":handleCharactersAction,"upsave":handleCharactersAction,"upgo":handleCharactersAction,"wpai":handleCharactersAction,"wai":handleCharactersAction,"wfixall":handleCharactersAction,"regengo":handleCharactersAction,"regenapply":handleCharactersAction,"regenretry":handleCharactersAction,"regenedit":handleCharactersAction,"regencancel":handleCharactersAction,"ailooksall":handleCharactersAction,"ailooks":handleCharactersAction,"castre":handleImagesAndAssetsAction,"castfaces":handleImagesAndAssetsAction,"cfsel":handleImagesAndAssetsAction,"cfgo":handleImagesAndAssetsAction,"cfall":handleImagesAndAssetsAction,"castface":handleImagesAndAssetsAction,"castok":handleImagesAndAssetsAction,"castskip":handleImagesAndAssetsAction,"imgsave":handleImagesAndAssetsAction,"imgsaveall":handleImagesAndAssetsAction,"posegen":handleImagesAndAssetsAction,"posedel":handleImagesAndAssetsAction,"upload":handleImagesAndAssetsAction,"imgx":handleImagesAndAssetsAction,"npcscan":handleImagesAndAssetsAction,"npcopen":handleImagesAndAssetsAction,"npcsave":handleImagesAndAssetsAction,"npcdraw":handleImagesAndAssetsAction,"npctags":handleImagesAndAssetsAction,"npcdel":handleImagesAndAssetsAction,"npcadd":handleImagesAndAssetsAction,"cutclose":handleImagesAndAssetsAction,"lib":handleImagesAndAssetsAction,"libitem":handleImagesAndAssetsAction,"libnew":handleImagesAndAssetsAction,"castt":handleImagesAndAssetsAction,"game-image-reset":handleImagesAndAssetsAction,"bulkartopen":handleImagesAndAssetsAction,"bulkartpick":handleImagesAndAssetsAction,"bulkartall":handleImagesAndAssetsAction,"bulkarttypes":handleImagesAndAssetsAction,"bulkartgo":handleImagesAndAssetsAction,"bulkartstop":handleImagesAndAssetsAction,"naiopen":handleImagesAndAssetsAction,"naivariety":handleImagesAndAssetsAction,"naipreset":handleImagesAndAssetsAction,"packopen":handleImagesAndAssetsAction,"packuse":handleImagesAndAssetsAction,"packdel":handleImagesAndAssetsAction,"packcopy":handleImagesAndAssetsAction,"packimport":handleImagesAndAssetsAction,"packsave":handleImagesAndAssetsAction,"naisave":handleImagesAndAssetsAction,"cfload":handleImagesAndAssetsAction,"cftest":handleImagesAndAssetsAction,"naitest":handleImagesAndAssetsAction,"naiall":handleImagesAndAssetsAction,"skinuse":handleImagesAndAssetsAction,"faceview":handleImagesAndAssetsAction,"faces-open":handleImagesAndAssetsAction,"facesel":handleImagesAndAssetsAction,"faceup":handleImagesAndAssetsAction,"faceupnew":handleImagesAndAssetsAction,"faceupmany":handleImagesAndAssetsAction,"facedel":handleImagesAndAssetsAction,"facetgt":handleImagesAndAssetsAction,"facebasic":handleImagesAndAssetsAction,"facemask":handleImagesAndAssetsAction,"facego":handleImagesAndAssetsAction,"skin-open":handleImagesAndAssetsAction,"skinlines":handleImagesAndAssetsAction,"skpartgen":handleImagesAndAssetsAction,"skpartall":handleImagesAndAssetsAction,"skpartup":handleImagesAndAssetsAction,"skingo":handleImagesAndAssetsAction,"skindel":handleImagesAndAssetsAction,"wnai":handleImagesAndAssetsAction,"wgen":handleImagesAndAssetsAction,"imglib":handleImagesAndAssetsAction,"ilbtap":handleImagesAndAssetsAction,"ilbclear":handleImagesAndAssetsAction,"ilbdel":handleImagesAndAssetsAction,"bgmall":handleImagesAndAssetsAction,"bgmpick":handleImagesAndAssetsAction,"bgmpickall":handleImagesAndAssetsAction,"bgmallgo":handleImagesAndAssetsAction,"bgmplay":handleImagesAndAssetsAction,"bgmstop":handleImagesAndAssetsAction,"aupload":handleImagesAndAssetsAction,"worldartdraw":handleImagesAndAssetsAction,"naigen":handleImagesAndAssetsAction,"cutopen":handleImagesAndAssetsAction,"cutrun":handleImagesAndAssetsAction,"cutnai":handleImagesAndAssetsAction,"cutzoom":handleImagesAndAssetsAction,"cutundo":handleImagesAndAssetsAction,"cutnudge":handleImagesAndAssetsAction,"cuthere":handleImagesAndAssetsAction,"cutsave":handleImagesAndAssetsAction,"naidetail":handleImagesAndAssetsAction,"naigo":handleImagesAndAssetsAction,"naiagain":handleImagesAndAssetsAction,"naiedit":handleImagesAndAssetsAction,"naiuse":handleImagesAndAssetsAction,"naibatch":handleImagesAndAssetsAction,"naistop":handleImagesAndAssetsAction,"styopen":handleImagesAndAssetsAction,"styadd":handleImagesAndAssetsAction,"stydel":handleImagesAndAssetsAction,"stysave":handleImagesAndAssetsAction,"skinbuy":handleImagesAndAssetsAction,"skinpkgdel":handleImagesAndAssetsAction,"skinnew":handleImagesAndAssetsAction,"skinpromptsave":handleImagesAndAssetsAction,"daily":handleEconomyAction,"shkprompt":handleEconomyAction,"shkdraw":handleEconomyAction,"sparkopen":handleEconomyAction,"sparkgo":handleEconomyAction,"pull":handleEconomyAction,"puexist":handleEconomyAction,"puxpick":handleEconomyAction,"puxgo":handleEconomyAction,"pustoryretry":handleEconomyAction,"bsel":handleEconomyAction,"bnew":handleEconomyAction,"bedit":handleEconomyAction,"dispset":handleEconomyAction,"dispall":handleEconomyAction,"dispredo":handleEconomyAction,"dispgo":handleEconomyAction,"dispget":handleEconomyAction,"dispcancel":handleEconomyAction,"passreset":handleEconomyAction,"shopbuy":handleEconomyAction,"shopswap":handleEconomyAction,"shkedit":handleEconomyAction,"shksave":handleEconomyAction,"shkai":handleEconomyAction,"cashbuy":handleEconomyAction,"cashmonth":handleEconomyAction,"cashpkg":handleEconomyAction,"swapcount":handleEconomyAction,"swapconfirm":handleEconomyAction,"phone":handleMessengerAction,"openthread":handleMessengerAction,"phclose":handleMessengerAction,"phreceived":handleMessengerAction,"phmanage":handleMessengerAction,"phbackroom":handleMessengerAction,"phback":handleMessengerAction,"phtab":handleMessengerAction,"openfc":handleMessengerAction,"fcsend":handleMessengerAction,"fcvoice":handleMessengerAction,"fcvoiceset":handleMessengerAction,"fcphoto":handleMessengerAction,"fcphototog":handleMessengerAction,"chatimg":handleMessengerAction,"phpendx":handleMessengerAction,"chatimgsave":handleMessengerAction,"fcmenu":handleMessengerAction,"phpick":handleMessengerAction,"phmenu":handleMessengerAction,"phmenuclose":handleMessengerAction,"phadd":handleMessengerAction,"phaddback":handleMessengerAction,"phaddai":handleMessengerAction,"phaddsend":handleMessengerAction,"phsel":handleMessengerAction,"phselend":handleMessengerAction,"phdel":handleMessengerAction,"phdelblock":handleMessengerAction,"phdelall":handleMessengerAction,"phmode":handleMessengerAction,"phsay":handleMessengerAction,"phnew":handleMessengerAction,"fclear":handleMessengerAction,"arena-open":handleArenaAction,"arena-formation":handleArenaAction,"arena-formation-save":handleArenaAction,"arena-fight":handleArenaAction,"arena-detail":handleArenaAction,"arena-history":handleArenaAction,"arena-result":handleArenaAction,"arena-replay":handleArenaAction,"arena-shop":handleArenaAction,"arena-buy":handleArenaAction,"arena-replay-close":handleArenaAction,"arena-self-detail":handleArenaAction,"arena-character-detail":handleArenaAction,"arena-help":handleArenaAction,"arena-season-home":handleArenaAction,"system-thumb":handleSystemThumbnailAction,"system-challenge":handleSystemThumbnailAction,"ops-section":handleOperationsAndCheatsAction,"ops-event-open":handleOperationsAndCheatsAction,"cheat-grant":handleOperationsAndCheatsAction});
+const APP_ACTION_HANDLERS=Object.freeze({"gateyes":handleSetupAction,"gateno":handleSetupAction,"titletap":handleSetupAction,"swnext":handleSetupAction,"swaddai":handleSetupAction,"swprev":handleSetupAction,"swlink":handleSetupAction,"swskipall":handleSetupAction,"swgenre":handleSetupAction,"swgo1":handleSetupAction,"swpjgo":handleSetupAction,"swpjnew":handleSetupAction,"swsub":handleSetupAction,"swdone":handleSetupAction,"swstytest":handleSetupAction,"swtestai":handleSetupAction,"swtestnai":handleSetupAction,"title":handleSetupAction,"swpreset":handleSetupAction,"sweepcount":handleSetupAction,"sweepok":handleSetupAction,"sweep":handleSetupAction,"swdraft":handleSetupAction,"swpjdraft":handleSetupAction,"titlesnd":handleSetupAction,"prepopen":handleNavigationAndToolsAction,"rebal":handleNavigationAndToolsAction,"a2hs":handleNavigationAndToolsAction,"cdart":handleNavigationAndToolsAction,"bswipe":handleNavigationAndToolsAction,"lktake":handleNavigationAndToolsAction,"artgo":handleNavigationAndToolsAction,"artalways":handleNavigationAndToolsAction,"bpgo":handleNavigationAndToolsAction,"bpbg":handleNavigationAndToolsAction,"bpskip":handleNavigationAndToolsAction,"bpleave":handleNavigationAndToolsAction,"prepgo":handleNavigationAndToolsAction,"prepstop":handleNavigationAndToolsAction,"prepnever":handleNavigationAndToolsAction,"opnext":handleNavigationAndToolsAction,"pfdraw":handleNavigationAndToolsAction,"pfsave":handleNavigationAndToolsAction,"go":handleNavigationAndToolsAction,"close":handleNavigationAndToolsAction,"goback":handleNavigationAndToolsAction,"lbhide":handleNavigationAndToolsAction,"lbshow":handleNavigationAndToolsAction,"poke":handleNavigationAndToolsAction,"lbbgdel":handleNavigationAndToolsAction,"altnew":handleNavigationAndToolsAction,"scggen":handleNavigationAndToolsAction,"scgdel":handleNavigationAndToolsAction,"scgtest":handleNavigationAndToolsAction,"ilgen":handleNavigationAndToolsAction,"vncgview":handleNavigationAndToolsAction,"cgview":handleNavigationAndToolsAction,"cguse":handleNavigationAndToolsAction,"cgstage":handleNavigationAndToolsAction,"ildel":handleNavigationAndToolsAction,"ailog":handleNavigationAndToolsAction,"ailogcopy":handleNavigationAndToolsAction,"ailogclear":handleNavigationAndToolsAction,"artcopy":handleNavigationAndToolsAction,"artclear":handleNavigationAndToolsAction,"pthumbset":handleNavigationAndToolsAction,"pthumbcrew":handleNavigationAndToolsAction,"pthumbpick":handleNavigationAndToolsAction,"pthumbview":handleNavigationAndToolsAction,"avdel":handleNavigationAndToolsAction,"addchar-open":handleNavigationAndToolsAction,"addchar-hand":handleNavigationAndToolsAction,"addchar-ai":handleNavigationAndToolsAction,"copy":handleNavigationAndToolsAction,"copyfield":handleNavigationAndToolsAction,"playep":handleNavigationAndToolsAction,"mapedit":handleNavigationAndToolsAction,"locked":handleNavigationAndToolsAction,"sq":handleNavigationAndToolsAction,"discover":handleNavigationAndToolsAction,"ghist":handleNavigationAndToolsAction,"vnnext":handleNavigationAndToolsAction,"vnpick":handleNavigationAndToolsAction,"vnauto":handleNavigationAndToolsAction,"vnskip":handleNavigationAndToolsAction,"vnlog":handleNavigationAndToolsAction,"bquit":handleNavigationAndToolsAction,"skill":handleNavigationAndToolsAction,"bretry":handleNavigationAndToolsAction,"flip":handleNavigationAndToolsAction,"flipall":handleNavigationAndToolsAction,"gcskip":handleNavigationAndToolsAction,"closepull":handleNavigationAndToolsAction,"sdelno":handleNavigationAndToolsAction,"sdelgo":handleNavigationAndToolsAction,"saveopening":handleNavigationAndToolsAction,"aiopening":handleNavigationAndToolsAction,"savelib":handleNavigationAndToolsAction,"dellib":handleNavigationAndToolsAction,"ailib":handleNavigationAndToolsAction,"aichar-open":handleNavigationAndToolsAction,"newpu":handleNavigationAndToolsAction,"newpu-hand":handleNavigationAndToolsAction,"newpu-ai":handleNavigationAndToolsAction,"aichar":handleNavigationAndToolsAction,"nextneedai":handleNavigationAndToolsAction,"testai":handleNavigationAndToolsAction,"cplogin":handleNavigationAndToolsAction,"saload":handleNavigationAndToolsAction,"seasoninfo":handleNavigationAndToolsAction,"seasontog":handleNavigationAndToolsAction,"seasonskip":handleNavigationAndToolsAction,"liveentry":handleNavigationAndToolsAction,"livenow":handleNavigationAndToolsAction,"livetog":handleNavigationAndToolsAction,"enh":handleNavigationAndToolsAction,"enhmax":handleNavigationAndToolsAction,"lb":handleNavigationAndToolsAction,"wup":handleNavigationAndToolsAction,"skvclear":handleNavigationAndToolsAction,"aiskin":handleNavigationAndToolsAction,"skpredo":handleNavigationAndToolsAction,"skpcancel":handleNavigationAndToolsAction,"skpok":handleNavigationAndToolsAction,"bnfac":handleNavigationAndToolsAction,"bnid":handleNavigationAndToolsAction,"bnup":handleNavigationAndToolsAction,"bnsave":handleNavigationAndToolsAction,"bndel":handleNavigationAndToolsAction,"dsauto":handleNavigationAndToolsAction,"dsclr":handleNavigationAndToolsAction,"pgetall":handleNavigationAndToolsAction,"dsel":handleNavigationAndToolsAction,"mget":handleNavigationAndToolsAction,"pget":handleNavigationAndToolsAction,"logoprev":handleNavigationAndToolsAction,"logoprevclose":handleNavigationAndToolsAction,"newgame-open":handleNavigationAndToolsAction,"aievent-open":handleNavigationAndToolsAction,"aievent":handleNavigationAndToolsAction,"sfxplay":handleNavigationAndToolsAction,"sfxgen":handleNavigationAndToolsAction,"sfxall":handleNavigationAndToolsAction,"vtest":handleNavigationAndToolsAction,"dsopen":handleNavigationAndToolsAction,"dssave":handleNavigationAndToolsAction,"dsai":handleNavigationAndToolsAction,"shareopen":handleNavigationAndToolsAction,"sharego":handleNavigationAndToolsAction,"fbopen":handleNavigationAndToolsAction,"fbissue":handleNavigationAndToolsAction,"fbpost":handleNavigationAndToolsAction,"fbstar":handleNavigationAndToolsAction,"fbsend":handleNavigationAndToolsAction,"guidecopy":handleNavigationAndToolsAction,"skbdraw":handleNavigationAndToolsAction,"skbbuy":handleNavigationAndToolsAction,"reroll0":handleNavigationAndToolsAction,"cachewipe":handleNavigationAndToolsAction,"generationreserve":handleNavigationAndToolsAction,"economy-mode-open":handleNavigationAndToolsAction,"economy-mode-pick":handleNavigationAndToolsAction,"economy-mode-confirm":handleNavigationAndToolsAction,"game-rules-open":handleNavigationAndToolsAction,"game-rules-confirm":handleNavigationAndToolsAction,"storyretry":handleNavigationAndToolsAction,"storywork":handleNavigationAndToolsAction,"storyrevealchars":handleNavigationAndToolsAction,"storydiscard":handleNavigationAndToolsAction,"genstop":handleNavigationAndToolsAction,"cgcheat":handleNavigationAndToolsAction,"mailopen":handleMailAction,"mailview":handleMailAction,"mailget":handleMailAction,"mailall":handleMailAction,"mailclean":handleMailAction,"maildel":handleMailAction,"cxcat":handleStoryAndAuthoringAction,"cxview":handleStoryAndAuthoringAction,"cxadd":handleStoryAndAuthoringAction,"relopen":handleStoryAndAuthoringAction,"relgo":handleStoryAndAuthoringAction,"relseed":handleStoryAndAuthoringAction,"reladd":handleStoryAndAuthoringAction,"reledit":handleStoryAndAuthoringAction,"relsave":handleStoryAndAuthoringAction,"reldel":handleStoryAndAuthoringAction,"relundo":handleStoryAndAuthoringAction,"relrebuild":handleStoryAndAuthoringAction,"cxedit":handleStoryAndAuthoringAction,"cxsave":handleStoryAndAuthoringAction,"cxdel":handleStoryAndAuthoringAction,"cxnote":handleStoryAndAuthoringAction,"cxdisc":handleStoryAndAuthoringAction,"cxdeep":handleStoryAndAuthoringAction,"cxreadall":handleStoryAndAuthoringAction,"opening-play":handleStoryAndAuthoringAction,"charstep":handleStoryAndAuthoringAction,"char":handleStoryAndAuthoringAction,"evspoke":handleStoryAndAuthoringAction,"evreroll":handleStoryAndAuthoringAction,"stamopen":handleStoryAndAuthoringAction,"stamfill":handleStoryAndAuthoringAction,"stamtog":handleStoryAndAuthoringAction,"scimg":handleStoryAndAuthoringAction,"charedit":handleStoryAndAuthoringAction,"charnew":handleStoryAndAuthoringAction,"savechar":handleStoryAndAuthoringAction,"delchar":handleStoryAndAuthoringAction,"epedit":handleStoryAndAuthoringAction,"saveep":handleStoryAndAuthoringAction,"delep":handleStoryAndAuthoringAction,"aiep":handleStoryAndAuthoringAction,"thedit":handleStoryAndAuthoringAction,"saveth":handleStoryAndAuthoringAction,"delth":handleStoryAndAuthoringAction,"aithread":handleStoryAndAuthoringAction,"ststory":handleStoryAndAuthoringAction,"story":handleStoryAndAuthoringAction,"chedit":handleStoryAndAuthoringAction,"addstage":handleStoryAndAuthoringAction,"delstage":handleStoryAndAuthoringAction,"savech":handleStoryAndAuthoringAction,"stdetail":handleStoryAndAuthoringAction,"strewrite":handleStoryAndAuthoringAction,"delch":handleStoryAndAuthoringAction,"world-open":handleStoryAndAuthoringAction,"saveworld":handleStoryAndAuthoringAction,"aiworld":handleStoryAndAuthoringAction,"opening-edit":handleStoryAndAuthoringAction,"aichapter-open":handleStoryAndAuthoringAction,"aichapter":handleStoryAndAuthoringAction,"reload":handleStoryAndAuthoringAction,"evopen":handleStoryAndAuthoringAction,"evbuy":handleStoryAndAuthoringAction,"evedit":handleStoryAndAuthoringAction,"evsave":handleStoryAndAuthoringAction,"evdel":handleStoryAndAuthoringAction,"dreroll":handleStoryAndAuthoringAction,"meta-open":handleStoryAndAuthoringAction,"metasave":handleStoryAndAuthoringAction,"draft-open":handleStoryAndAuthoringAction,"drlib":handleStoryAndAuthoringAction,"drlibsave":handleStoryAndAuthoringAction,"drlibload":handleStoryAndAuthoringAction,"drreuseoff":handleStoryAndAuthoringAction,"drxcur":handleStoryAndAuthoringAction,"drxlib":handleStoryAndAuthoringAction,"drxcopy":handleStoryAndAuthoringAction,"drxfile":handleStoryAndAuthoringAction,"drxback":handleStoryAndAuthoringAction,"drimport":handleStoryAndAuthoringAction,"drigo":handleStoryAndAuthoringAction,"drifile":handleStoryAndAuthoringAction,"drlibdel":handleStoryAndAuthoringAction,"drtab":handleStoryAndAuthoringAction,"drcadd":handleStoryAndAuthoringAction,"drcdel":handleStoryAndAuthoringAction,"drmode":handleStoryAndAuthoringAction,"drpresetopen":handleStoryAndAuthoringAction,"drpreset":handleStoryAndAuthoringAction,"drautoex":handleStoryAndAuthoringAction,"drpfdraw":handleStoryAndAuthoringAction,"drpfclear":handleStoryAndAuthoringAction,"drcfill":handleStoryAndAuthoringAction,"drpolish":handleStoryAndAuthoringAction,"drharmony":handleStoryAndAuthoringAction,"drdedup":handleStoryAndAuthoringAction,"drundo":handleStoryAndAuthoringAction,"drpreview":handleStoryAndAuthoringAction,"drclear":handleStoryAndAuthoringAction,"drmanual":handleStoryAndAuthoringAction,"drmake":handleStoryAndAuthoringAction,"drtestcast":handleStoryAndAuthoringAction,"drworldreset":handleStoryAndAuthoringAction,"drprogressdrop":handleStoryAndAuthoringAction,"drtestdrop":handleStoryAndAuthoringAction,"charregen":handleStoryAndAuthoringAction,"cheat2":handleStoryAndAuthoringAction,"cheat":handleStoryAndAuthoringAction,"charfill":handleSettingsAndAudioAction,"pxopen":handleSettingsAndAudioAction,"pxsave":handleSettingsAndAudioAction,"pxtest":handleSettingsAndAudioAction,"appre":handleSettingsAndAudioAction,"setname0":handleSettingsAndAudioAction,"setname":handleSettingsAndAudioAction,"playmode":handleSettingsAndAudioAction,"sttab":handleSettingsAndAudioAction,"chapter-json":handleSettingsAndAudioAction,"setsec":handleSettingsAndAudioAction,"apnew":handleSettingsAndAudioAction,"apedit":handleSettingsAndAudioAction,"apsave":handleSettingsAndAudioAction,"apdel":handleSettingsAndAudioAction,"apuse":handleSettingsAndAudioAction,"apfb":handleSettingsAndAudioAction,"aptest":handleSettingsAndAudioAction,"llmopen":handleSettingsAndAudioAction,"llmsave":handleSettingsAndAudioAction,"llmtog":handleSettingsAndAudioAction,"llmclear":handleSettingsAndAudioAction,"llmpadd":handleSettingsAndAudioAction,"llmpedit":handleSettingsAndAudioAction,"llmpdel":handleSettingsAndAudioAction,"llmpcopy":handleSettingsAndAudioAction,"llmpimport":handleSettingsAndAudioAction,"sndopen":handleSettingsAndAudioAction,"vclearall":handleSettingsAndAudioAction,"vprebuild":handleSettingsAndAudioAction,"sndsave":handleSettingsAndAudioAction,"fishtest":handleSettingsAndAudioAction,"voice":handleSettingsAndAudioAction,"vclear":handleSettingsAndAudioAction,"vsearch":handleSettingsAndAudioAction,"vsai":handleSettingsAndAudioAction,"vsplay":handleSettingsAndAudioAction,"vstry":handleSettingsAndAudioAction,"vspick":handleSettingsAndAudioAction,"vsetid":handleSettingsAndAudioAction,"elcompose":handleSettingsAndAudioAction,"syopen":handleStorageAndSharingAction,"sylink":handleStorageAndSharingAction,"sypush":handleStorageAndSharingAction,"sypushf":handleStorageAndSharingAction,"sypull":handleStorageAndSharingAction,"sysave":handleStorageAndSharingAction,"bkgo":handleStorageAndSharingAction,"bkshare":handleStorageAndSharingAction,"pickgame":handleStorageAndSharingAction,"pcopen":handleStorageAndSharingAction,"syoff":handleStorageAndSharingAction,"pcsave":handleStorageAndSharingAction,"pcmediaretry":handleStorageAndSharingAction,"pcoff":handleStorageAndSharingAction,"pcpush":handleStorageAndSharingAction,"pcpushf":handleStorageAndSharingAction,"pcpullgo":handleStorageAndSharingAction,"pchist":handleStorageAndSharingAction,"pchistgo":handleStorageAndSharingAction,"pcpull":handleStorageAndSharingAction,"resetth":handleStorageAndSharingAction,"exportfile":handleStorageAndSharingAction,"importfile":handleStorageAndSharingAction,"pj-open":handleStorageAndSharingAction,"pjswitch":handleStorageAndSharingAction,"pjdel":handleStorageAndSharingAction,"pjblank":handleStorageAndSharingAction,"pubopen":handleStorageAndSharingAction,"pubgo":handleStorageAndSharingAction,"pubcopy":handleStorageAndSharingAction,"pubcopy2":handleStorageAndSharingAction,"subadd":handleStorageAndSharingAction,"subgo":handleStorageAndSharingAction,"subcheck":handleStorageAndSharingAction,"subapply":handleStorageAndSharingAction,"subskip":handleStorageAndSharingAction,"subcopy":handleStorageAndSharingAction,"subleave":handleStorageAndSharingAction,"pjreroll":handleStorageAndSharingAction,"pjdraftx":handleStorageAndSharingAction,"backup":handleStorageAndSharingAction,"importbk":handleStorageAndSharingAction,"reset":handleStorageAndSharingAction,"world-restart-open":handleStorageAndSharingAction,"release-history-open":handleStorageAndSharingAction,"release-history-save":handleStorageAndSharingAction,"historical-character-open":handleStorageAndSharingAction,"historical-character-pick":handleStorageAndSharingAction,"raidgo":handleCombatAndFormationAction,"raidstart":handleCombatAndFormationAction,"rgnew":handleCombatAndFormationAction,"rfslot":handleCombatAndFormationAction,"rffil":handleCombatAndFormationAction,"rfauto":handleCombatAndFormationAction,"rfclr":handleCombatAndFormationAction,"rfpick":handleCombatAndFormationAction,"rfgo":handleCombatAndFormationAction,"rgnode":handleCombatAndFormationAction,"rgskip":handleCombatAndFormationAction,"rgrelic":handleCombatAndFormationAction,"dgmove":handleCombatAndFormationAction,"dgdown":handleCombatAndFormationAction,"rgcard":handleCombatAndFormationAction,"rgrest":handleCombatAndFormationAction,"rgupg":handleCombatAndFormationAction,"rgrm":handleCombatAndFormationAction,"rgdeck":handleCombatAndFormationAction,"cbplay":handleCombatAndFormationAction,"cbsel":handleCombatAndFormationAction,"cbult":handleCombatAndFormationAction,"cbend":handleCombatAndFormationAction,"cbtgt":handleCombatAndFormationAction,"cbdeck":handleCombatAndFormationAction,"cbquit":handleCombatAndFormationAction,"rgsave":handleCombatAndFormationAction,"rgleave":handleCombatAndFormationAction,"rgquit":handleCombatAndFormationAction,"opskip":handleCombatAndFormationAction,"stage":handleCombatAndFormationAction,"sortie":handleCombatAndFormationAction,"bauto":handleCombatAndFormationAction,"bspeed":handleCombatAndFormationAction,"bdone":handleCombatAndFormationAction,"opsch":handleCombatAndFormationAction,"opsback":handleCombatAndFormationAction,"fsq":handleCombatAndFormationAction,"fpick":handleCombatAndFormationAction,"fsl":handleCombatAndFormationAction,"fauto":handleCombatAndFormationAction,"ffil":handleCombatAndFormationAction,"fsave":handleCombatAndFormationAction,"fpre":handleCombatAndFormationAction,"farmgo":handleCombatAndFormationAction,"farmstart":handleCombatAndFormationAction,"raidreset":handleCombatAndFormationAction,"raidnext":handleCombatAndFormationAction,"raidrewards":handleCombatAndFormationAction,"battleloadretry":handleCombatAndFormationAction,"battleloadback":handleCombatAndFormationAction,"rgsweep":handleCombatAndFormationAction,"webupdcheck":handleUpdatesAction,"webupdgo":handleUpdatesAction,"webupdskip":handleUpdatesAction,"updel":handleUpdatesAction,"upd-open":handleUpdatesAction,"updcheck":handleUpdatesAction,"updget":handleUpdatesAction,"updskip":handleUpdatesAction,"apkget":handleUpdatesAction,"relnotes":handleUpdatesAction,"uprollback":handleUpdatesAction,"upbuiltin":handleUpdatesAction,"basicfx":handleCharactersAction,"basicfxcolor":handleCharactersAction,"basicfxpreview":handleCharactersAction,"basicfxsave":handleCharactersAction,"basicfxreset":handleCharactersAction,"csframe":handleCharactersAction,"cspoke":handleCharactersAction,"cstab":handleCharactersAction,"upgen":handleCharactersAction,"gift":handleCharactersAction,"giftgive":handleCharactersAction,"ainai":handleCharactersAction,"ailines":handleCharactersAction,"ailinesmore":handleCharactersAction,"upsave":handleCharactersAction,"upgo":handleCharactersAction,"wpai":handleCharactersAction,"wai":handleCharactersAction,"wfixall":handleCharactersAction,"regengo":handleCharactersAction,"regenapply":handleCharactersAction,"regenretry":handleCharactersAction,"regenedit":handleCharactersAction,"regencancel":handleCharactersAction,"ailooksall":handleCharactersAction,"ailooks":handleCharactersAction,"castre":handleImagesAndAssetsAction,"castfaces":handleImagesAndAssetsAction,"cfsel":handleImagesAndAssetsAction,"cfgo":handleImagesAndAssetsAction,"cfall":handleImagesAndAssetsAction,"castface":handleImagesAndAssetsAction,"castok":handleImagesAndAssetsAction,"castskip":handleImagesAndAssetsAction,"imgsave":handleImagesAndAssetsAction,"imgsaveall":handleImagesAndAssetsAction,"posegen":handleImagesAndAssetsAction,"posedel":handleImagesAndAssetsAction,"upload":handleImagesAndAssetsAction,"imgx":handleImagesAndAssetsAction,"npcscan":handleImagesAndAssetsAction,"npcopen":handleImagesAndAssetsAction,"npcsave":handleImagesAndAssetsAction,"npcdraw":handleImagesAndAssetsAction,"npctags":handleImagesAndAssetsAction,"npcdel":handleImagesAndAssetsAction,"npcadd":handleImagesAndAssetsAction,"cutclose":handleImagesAndAssetsAction,"lib":handleImagesAndAssetsAction,"libitem":handleImagesAndAssetsAction,"libnew":handleImagesAndAssetsAction,"castt":handleImagesAndAssetsAction,"game-image-reset":handleImagesAndAssetsAction,"bulkartopen":handleImagesAndAssetsAction,"bulkartpick":handleImagesAndAssetsAction,"bulkartall":handleImagesAndAssetsAction,"bulkarttypes":handleImagesAndAssetsAction,"bulkartgo":handleImagesAndAssetsAction,"bulkartstop":handleImagesAndAssetsAction,"naiopen":handleImagesAndAssetsAction,"naivariety":handleImagesAndAssetsAction,"naipreset":handleImagesAndAssetsAction,"packopen":handleImagesAndAssetsAction,"packuse":handleImagesAndAssetsAction,"packdel":handleImagesAndAssetsAction,"packcopy":handleImagesAndAssetsAction,"packimport":handleImagesAndAssetsAction,"packsave":handleImagesAndAssetsAction,"naisave":handleImagesAndAssetsAction,"cfload":handleImagesAndAssetsAction,"cftest":handleImagesAndAssetsAction,"naitest":handleImagesAndAssetsAction,"naiall":handleImagesAndAssetsAction,"skinuse":handleImagesAndAssetsAction,"faceview":handleImagesAndAssetsAction,"faces-open":handleImagesAndAssetsAction,"facesel":handleImagesAndAssetsAction,"faceup":handleImagesAndAssetsAction,"faceupnew":handleImagesAndAssetsAction,"faceupmany":handleImagesAndAssetsAction,"facedel":handleImagesAndAssetsAction,"facetgt":handleImagesAndAssetsAction,"facebasic":handleImagesAndAssetsAction,"facemask":handleImagesAndAssetsAction,"facego":handleImagesAndAssetsAction,"skin-open":handleImagesAndAssetsAction,"skinlines":handleImagesAndAssetsAction,"skpartgen":handleImagesAndAssetsAction,"skpartall":handleImagesAndAssetsAction,"skpartup":handleImagesAndAssetsAction,"skingo":handleImagesAndAssetsAction,"skindel":handleImagesAndAssetsAction,"wnai":handleImagesAndAssetsAction,"wgen":handleImagesAndAssetsAction,"imglib":handleImagesAndAssetsAction,"ilbtap":handleImagesAndAssetsAction,"ilbclear":handleImagesAndAssetsAction,"ilbdel":handleImagesAndAssetsAction,"bgmall":handleImagesAndAssetsAction,"bgmpick":handleImagesAndAssetsAction,"bgmpickall":handleImagesAndAssetsAction,"bgmallgo":handleImagesAndAssetsAction,"bgmplay":handleImagesAndAssetsAction,"bgmstop":handleImagesAndAssetsAction,"aupload":handleImagesAndAssetsAction,"worldartdraw":handleImagesAndAssetsAction,"naigen":handleImagesAndAssetsAction,"cutopen":handleImagesAndAssetsAction,"cutrun":handleImagesAndAssetsAction,"cutnai":handleImagesAndAssetsAction,"cutzoom":handleImagesAndAssetsAction,"cutundo":handleImagesAndAssetsAction,"cutnudge":handleImagesAndAssetsAction,"cuthere":handleImagesAndAssetsAction,"cutsave":handleImagesAndAssetsAction,"naidetail":handleImagesAndAssetsAction,"naigo":handleImagesAndAssetsAction,"naiagain":handleImagesAndAssetsAction,"naiedit":handleImagesAndAssetsAction,"naiuse":handleImagesAndAssetsAction,"naibatch":handleImagesAndAssetsAction,"naistop":handleImagesAndAssetsAction,"styopen":handleImagesAndAssetsAction,"styadd":handleImagesAndAssetsAction,"stydel":handleImagesAndAssetsAction,"stysave":handleImagesAndAssetsAction,"skinbuy":handleImagesAndAssetsAction,"skinpkgdel":handleImagesAndAssetsAction,"skinnew":handleImagesAndAssetsAction,"skinpromptsave":handleImagesAndAssetsAction,"daily":handleEconomyAction,"shkprompt":handleEconomyAction,"shkdraw":handleEconomyAction,"sparkopen":handleEconomyAction,"sparkgo":handleEconomyAction,"pull":handleEconomyAction,"puexist":handleEconomyAction,"puxpick":handleEconomyAction,"puxgo":handleEconomyAction,"pustoryretry":handleEconomyAction,"bsel":handleEconomyAction,"bnew":handleEconomyAction,"bedit":handleEconomyAction,"dispset":handleEconomyAction,"dispall":handleEconomyAction,"dispredo":handleEconomyAction,"dispgo":handleEconomyAction,"dispget":handleEconomyAction,"dispcancel":handleEconomyAction,"passreset":handleEconomyAction,"shopbuy":handleEconomyAction,"shopswap":handleEconomyAction,"shkedit":handleEconomyAction,"shksave":handleEconomyAction,"shkai":handleEconomyAction,"cashbuy":handleEconomyAction,"cashmonth":handleEconomyAction,"cashpkg":handleEconomyAction,"swapcount":handleEconomyAction,"swapconfirm":handleEconomyAction,"phone":handleMessengerAction,"openthread":handleMessengerAction,"phclose":handleMessengerAction,"phreceived":handleMessengerAction,"phmanage":handleMessengerAction,"phbackroom":handleMessengerAction,"phback":handleMessengerAction,"phtab":handleMessengerAction,"openfc":handleMessengerAction,"fcsend":handleMessengerAction,"fcvoice":handleMessengerAction,"fcvoiceset":handleMessengerAction,"fcphoto":handleMessengerAction,"fcphototog":handleMessengerAction,"chatimg":handleMessengerAction,"phpendx":handleMessengerAction,"chatimgsave":handleMessengerAction,"fcmenu":handleMessengerAction,"phpick":handleMessengerAction,"phmenu":handleMessengerAction,"phmenuclose":handleMessengerAction,"phadd":handleMessengerAction,"phaddback":handleMessengerAction,"phaddai":handleMessengerAction,"phaddsend":handleMessengerAction,"phsel":handleMessengerAction,"phselend":handleMessengerAction,"phdel":handleMessengerAction,"phdelblock":handleMessengerAction,"phdelall":handleMessengerAction,"phmode":handleMessengerAction,"phsay":handleMessengerAction,"phnew":handleMessengerAction,"fclear":handleMessengerAction,"arena-open":handleArenaAction,"arena-formation":handleArenaAction,"arena-formation-save":handleArenaAction,"arena-fight":handleArenaAction,"arena-detail":handleArenaAction,"arena-history":handleArenaAction,"arena-result":handleArenaAction,"arena-replay":handleArenaAction,"arena-shop":handleArenaAction,"arena-buy":handleArenaAction,"arena-replay-close":handleArenaAction,"arena-self-detail":handleArenaAction,"arena-character-detail":handleArenaAction,"arena-help":handleArenaAction,"arena-season-home":handleArenaAction,"system-thumb":handleSystemThumbnailAction,"system-challenge":handleSystemThumbnailAction,"ops-section":handleOperationsAndCheatsAction,"ops-event-open":handleOperationsAndCheatsAction,"cheat-grant":handleOperationsAndCheatsAction});
 document.addEventListener('click',async e=>{
   if(window.__SWIPED&&Date.now()-window.__SWIPED<450){ window.__SWIPED=0; return; }
   const t=e.target.closest('[data-tab],[data-act]'); if(!t) return;
@@ -104902,8 +105069,8 @@ async function skinPurchase(id) {
     );
 })();
 /* Main chapters use a frozen release roster. Story composition never creates pickup IDs. */
-const MAIN_CHAPTER_DRAFTS = new WeakMap(),
-  MAIN_CHAPTER_ACTIVE = new WeakSet();
+const MAIN_CHAPTER_DRAFTS = new WeakMap();
+const MAIN_CHAPTER_ACTIVE = new WeakSet();
 function mainDraftError(message) {
   const e = new Error(message);
   e.code = 'pickup_validation';
@@ -104931,7 +105098,11 @@ function mainDraftCheck(x, rarity, accepted = []) {
     throw mainDraftError('「' + name + '」은 기존 인물 또는 확정된 신규 픽업과 이름이 겹쳐요.');
   if (mainIdentityConflict(x)) throw mainDraftError('기존 인물을 신규 캐릭터로 다시 등록할 수 없어요.');
   if (+x.rarity !== rarity) throw mainDraftError('「' + name + '」의 픽업 등급이 설정과 달라요.');
-  releaseGuard(x);
+  try {
+    releaseGuard(x);
+  } catch (e) {
+    throw mainDraftError(e.message);
+  }
   return name;
 }
 function mainRenameReferences(x, oldName, newName) {
@@ -104979,10 +105150,11 @@ function mainDraftState(job, request, counts) {
     return job.job;
   }
   const key = JSON.stringify([G.chapters.filter(c => c.kind === 'main').length, request, counts]);
-  let state = P().live.manualMainDraft || MAIN_CHAPTER_DRAFTS.get(G);
+  let state = P().live.manualMainDraft;
   if (!state || state.key !== key) state = { key, request, counts: clone(counts), createdAt: Date.now() };
   P().live.manualMainDraft = state;
   MAIN_CHAPTER_DRAFTS.set(G, state);
+
   mark('prog');
   return state;
 }
@@ -104993,15 +105165,35 @@ async function mainPreparePickups(state, counts, request, step = () => {}) {
   state.pickupDrafts = state.pickupDrafts || [];
   state.pickupCandidates = state.pickupCandidates || {};
   const slots = state.pickupDrafts;
-  if (types.length && slots.length < types.length) {
+  if (slots.length > types.length) {
+    state.unusedDrafts = [...(state.unusedDrafts || []), ...slots.splice(types.length)];
+    delete state.plan;
+    delete state.scenario;
+    mark('prog');
+  }
+  if (types.length && types.some((_, i) => !slots[i])) {
     await designPrepare(m => step(m, 0, true));
     await fanCanonPrepare(types.length);
   }
   for (let i = 0; i < types.length; i++) {
     const slot = 'main-' + (i < counts.ssr ? 'ssr-' + (i + 1) : 'sr-' + (i - counts.ssr + 1));
     if (slots[i]) {
-      mainDraftCheck(slots[i], types[i], slots.slice(0, i));
-      continue;
+      try {
+        mainDraftCheck(slots[i], types[i], slots.slice(0, i));
+        continue;
+      } catch (e) {
+        if (e.code !== 'pickup_validation') throw e;
+        (state.unusedDrafts ||= []).push(slots[i]);
+        slots[i] = null;
+        delete state.pickupCandidates[i];
+        delete state.plan;
+        delete state.scenario;
+        state.invalid = true;
+        mark('prog');
+        await flush();
+        await designPrepare(m => step(m, 0, true));
+        await fanCanonPrepare(1);
+      }
     }
     let reason = '';
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -105040,7 +105232,15 @@ async function mainPreparePickups(state, counts, request, step = () => {}) {
         await flush();
         break;
       } catch (e) {
-        if (e.nameRepairFailed || e.code === 'cancelled' || slots[i]) throw e;
+        if (
+          e.code === 'cancelled' ||
+          slots[i] ||
+          (e.nameRepairFailed &&
+            !mainIdentityConflict(candidate) &&
+            !protectedMatch(candidate) &&
+            !protectedActor(candidate))
+        )
+          throw e;
         delete state.pickupCandidates[i];
         reason = String(e.message || e).slice(0, 300);
         if (attempt === 2) throw mainDraftError(slot + ' 생성 실패: ' + reason);
@@ -105191,16 +105391,32 @@ function mainManualState() {
   }
   return state;
 }
-async function mainJobRetry(id, chId) {
-  if (subLocked()) return toast('구독 게임에서는 생성할 수 없어요.');
+async function mainJobRetry(id, chId, workId) {
+  const blocked = message => {
+    const btn = document.querySelector('.story-retry-button');
+    const status = btn?.closest('.story-retry')?.querySelector('[role=status]');
+    if (status && btn.dataset.ch === (chId || '') && !btn.closest('.story-retry').matches('[aria-busy=true]'))
+      status.textContent = message;
+    toast(message);
+  };
+  if (subLocked()) return blocked('구독 게임에서는 생성할 수 없어요.');
   if (MAIN_JOB_GAMES.has(G) || MAIN_CHAPTER_ACTIVE.has(G) || LIVE_RUN || GENERATION_TASK || STORY_RETRY_ACTIVE.has(G))
-    return toast('다른 생성 작업이 끝난 뒤 다시 눌러 주세요.');
+    return blocked('다른 생성 작업이 끝난 뒤 다시 눌러 주세요.');
+  if (id?.startsWith('main:') && !SAMPLE) return blocked('설정에서 글 AI를 연결한 뒤 다시 시도해 주세요.');
   const origin = G,
     project = PJ().active;
   STORY_RETRY_ACTIVE.add(origin);
   try {
     mainRecoverInterrupted();
-    if (id === 'event' || id === 'event-season') return await storyEventRetry(id, chId);
+    if (id === 'event' || id === 'event-season') return await storyEventRetry(id, chId, workId);
+    if (workId) {
+      const state = chId
+        ? G.chapters.find(c => c.id === chId)?.generationPending
+        : id === 'manual'
+          ? P().live.manualMainDraft
+          : P().live.contentJobs?.[id];
+      if (state?.workId !== workId) return blocked('작업이 변경됐어요. 목록을 확인해 주세요.');
+    }
     await mainRetryTarget(id, chId);
   } catch (e) {
     if (G === origin && PJ().active === project) toast(storyFailure(e));
@@ -105227,20 +105443,24 @@ async function mainRetryTarget(id, chId) {
   }
   const head = mainJobHead();
   if (id) {
-    if (!head || head.id !== id || head.j.status !== 'failed') return;
+    if (G.chapters.some(c => c.kind === 'main' && c.generationPending && !c.seasonJob))
+      return toast('중단된 수동 장을 먼저 마무리해 주세요.');
+    if (!head || head.id !== id || MAIN_JOBS_ACTIVE.has(id))
+      return toast('작업 순서가 바뀌었어요. 현재 장 목록을 확인해 주세요.');
     const ch = G.chapters.find(c => c.seasonJob === id && c.generationPending);
-    if (chId && ch?.id !== chId) return;
-    if (!SAMPLE) return toast('설정에서 글 AI를 연결한 뒤 다시 시도해 주세요.');
+    if ((chId && ch?.id !== chId) || (head.j.status !== 'failed' && !ch?.generationPending.error))
+      return toast('집필 상태가 변경됐어요. 현재 장 목록을 확인해 주세요.');
     head.j.paused = false;
     head.j.tries = 0;
     head.j.at = 0;
     mark('prog');
     const notes = [];
-    await seasonEnsureMain(notes);
+    // 이미 저장된 장의 재시도는 신규 시즌 배정이나 복각 처리에 맡기지 않는다.
+    await runMainSeasonChapter(head, notes, ch?.id);
     if (notes.length) toast(notes.join('\n'));
   } else {
     const ch = G.chapters.find(c => c.id === chId && c.kind === 'main' && c.generationPending && !c.seasonJob);
-    if (!ch || !ch.generationPending.error) return;
+    if (!ch || !ch.generationPending.error) return toast('이미 완료했거나 변경된 장이에요.');
     try {
       await aiChapterGen('', storyN(), [], null, { resumeId: ch.id });
     } catch (e) {
@@ -105250,17 +105470,20 @@ async function mainRetryTarget(id, chId) {
 }
 async function seasonEnsureMain(notes = []) {
   const L = P().live;
-  if (archivedWorldPending()) {
+  if (subLocked() || MAIN_JOB_GAMES.has(G)) return;
+  mainRecoverInterrupted();
+  const started = j => j && (j.workId || j.plan || j.scenario || j.pickupDrafts?.length || j.status === 'failed');
+  if (archivedWorldPending() && !started(mainJobHead()?.j)) {
     if (L.season) mainJobEnqueue(L.season);
     for (const job of Object.values(L.contentJobs || {}))
-      if (job.status !== 'done') {
+      if (job.status !== 'done' && !started(job)) {
         job.status = 'done';
         job.replay = true;
       }
     mark('prog');
     return;
   }
-  if (subLocked() || MAIN_JOB_GAMES.has(G)) return;
+
   if (L.season) mainJobEnqueue(L.season);
   if (mainManualState()?.status === 'failed' && !G.chapters.some(c => c.seasonJob && c.generationPending)) return;
   let head = mainJobHead();
@@ -105291,6 +105514,17 @@ async function seasonEnsureMain(notes = []) {
     }
     return;
   }
+  const pending = G.chapters.find(c => c.seasonJob === id && c.generationPending);
+  if (
+    !pending &&
+    j.chapterId &&
+    G.chapters.some(c => c.id === j.chapterId && c.seasonJob === id && !c.generationPending)
+  ) {
+    j.status = 'done';
+    mark('prog');
+    return;
+  }
+  if (pending || started(j)) return runMainSeasonChapter(head, notes, pending?.id);
   if (s.type === 'story' && G.meta.initialMainChapter) {
     const first = G.chapters.find(c => c.id === G.meta.initialMainChapter);
     if (first && !first.generationPending) {
@@ -105309,6 +105543,9 @@ async function seasonEnsureMain(notes = []) {
     mark('prog');
     return;
   }
+  await runMainSeasonChapter(head, notes);
+}
+async function runMainSeasonChapter({ id, j, season: s }, notes, resumeId) {
   const game = G,
     project = PJ().active,
     context = { game, project, id, job: j, seasonType: s.type };
@@ -105329,12 +105566,16 @@ async function seasonEnsureMain(notes = []) {
       j.stages || storyN(),
       [],
       null,
-      { pickup: j.pickup ?? s.type === 'story', jobId: id, context, counts: j.counts, story: j.story }
+      { pickup: j.pickup ?? s.type === 'story', jobId: id, context, counts: j.counts, story: j.story, resumeId }
     );
     if (G !== game || PJ().active !== project) return;
     if (!res?.ch) throw Error('새 장 생성에 실패했어요.');
     if (res.ch.seasonJob !== id) throw Error('생성 작업과 장의 연결이 달라요.');
     j.status = 'done';
+    if (s.type === 'story' && G.meta.initialMainChapter) {
+      delete G.meta.initialMainChapter;
+      mark('meta');
+    }
     j.chapterId = res.ch.id;
     delete j.plan;
     delete j.invalid;
@@ -105345,7 +105586,9 @@ async function seasonEnsureMain(notes = []) {
   } catch (e) {
     const stopped = e?.code === 'cancelled';
     j.status = 'failed';
-    j.error = stopped ? '생성을 중지했어요.' : String(e.message || e).slice(0, 500);
+    j.error = stopped ? '생성을 중지했어요.' : storyFailure(e);
+    const pending = game.chapters.find(c => c.id === resumeId)?.generationPending;
+    if (pending) pending.error = j.error;
     j.paused = stopped || e.code === 'pickup_validation' || j.tries >= 2;
     notes.push(
       (stopped ? '새 메인 장 생성 중지 · ' : '새 메인 장 생성 실패 · ') +
@@ -105374,7 +105617,7 @@ function mainRetryCard(ch, entry) {
     ch && failed && !running
       ? `<div class="row" style="margin-top:6px">${mainPendingDraftChars(ch).length ? `<button class="btn sm ghost" data-act="storyrevealchars" data-ch="${esc(ch.id)}">캐릭터만 먼저 공개</button>` : ''}${ch.seasonJob ? '' : `<button class="btn sm ghost" data-act="storydiscard" data-ch="${esc(ch.id)}">이번 장 폐기</button>`}</div>`
       : '';
-  return `<div class="chc story-retry"><div class="chc-art" style="${ch ? chCover(ch) : ''}"><button class="btn story-retry-button" data-act="storyretry" data-job="${esc(id)}" data-ch="${esc(ch?.id || '')}" ${running || !failed || (entry && id !== 'manual' && mainJobHead()?.id !== id) ? 'disabled' : ''}>${running ? '스토리 생성 중' : failed ? '스토리 생성 재시도' : '이전 장 생성 대기 중'}</button></div><div class="chc-t"><b>${esc(ch?.title || '다음 이야기')}</b><small>${esc(storyCheckpointLabel(ch, j))}</small><p>${esc(running ? p?.message || '작업 진행 중' : p?.error || j?.error || '저장한 다음 단계부터 이어서 생성합니다.')}</p>${extra}</div></div>`;
+  return `<div class="chc story-retry" aria-busy="${running}"><div class="chc-art" style="${ch ? chCover(ch) : ''}"><button class="btn story-retry-button" data-act="storyretry" data-work="${esc(p?.workId || j?.workId || '')}" data-job="${esc(id)}" data-ch="${esc(ch?.id || '')}" ${running || !failed || (entry && id !== 'manual' && mainJobHead()?.id !== id) ? 'disabled' : ''}>${running ? '스토리 생성 중' : failed ? '스토리 생성 재시도' : '이전 장 생성 대기 중'}</button></div><div class="chc-t"><b>${esc(ch?.title || '다음 이야기')}</b><small>${esc(storyCheckpointLabel(ch, j))}</small><p role="status">${esc(running ? (p?.running && p.message) || '저장한 대본 확인 중…' : p?.error || j?.error || '저장한 다음 단계부터 이어서 생성합니다.')}</p>${extra}</div></div>`;
 }
 
 // ===== 2026.11.20.27 앱 종료로 멈춘 메인 장 복구·선택지·대기 안내 =====
@@ -105386,8 +105629,16 @@ function mainRecoverInterrupted() {
   const live = P().live;
   const jobs = (live.contentJobs ||= {});
   for (const [id, j] of Object.entries(jobs)) {
-    if (!id.startsWith('main:') || j?.status !== 'running' || MAIN_JOBS_ACTIVE.has(id)) continue;
-    const complete = G.chapters.find(c => c.seasonJob === id && !c.generationPending);
+    if (
+      !id.startsWith('main:') ||
+      !j ||
+      !(j.status === 'running' || (j.status === 'waiting' && j.paused)) ||
+      MAIN_JOBS_ACTIVE.has(id)
+    )
+      continue;
+    const complete =
+      !G.chapters.some(c => c.seasonJob === id && c.generationPending) &&
+      G.chapters.find(c => c.seasonJob === id && !c.generationPending && (!j.chapterId || j.chapterId === c.id));
     if (complete) {
       j.status = 'done';
       j.chapterId = complete.id;
@@ -105409,6 +105660,16 @@ function mainRecoverInterrupted() {
         error: p.error || '시즌 장 집필이 중단됐어요.'
       });
       mark('prog');
+      changed = true;
+    }
+    if (!p.workId) {
+      p.workId = jobs[ch.seasonJob]?.workId || uid();
+      mark('ch:' + ch.id);
+      changed = true;
+    }
+    if (p.running) {
+      delete p.running;
+      mark('ch:' + ch.id);
       changed = true;
     }
     if (p.error) continue;
@@ -105465,6 +105726,7 @@ async function mainDiscardPendingChapter(chId) {
   const manual = P().live.manualMainDraft;
   if (manual?.chapterId === ch.id) {
     delete P().live.manualMainDraft;
+    MAIN_CHAPTER_DRAFTS.delete(G);
     mark('prog');
   }
   await flush();
@@ -105488,6 +105750,348 @@ function pendingDebutNoticeHTML() {
       : `다음 장 집필 ${Math.round(percent)}% · 장이 완성되면 공개돼요.`
   }</p></div></div>`;
 }
+/* Stable identity across restarts, including the interval before a chapter exists. */
+const StoryWork = (() => {
+  function jobs() {
+    const live = P().live,
+      list = (live.storyJobs ||= []);
+    let changed = false;
+    for (const key of ['eventStoryDraft', 'seasonStoryDraft']) {
+      const j = live[key];
+      if (!j || typeof j !== 'object') continue;
+      if (
+        !list.some(x => x === j || (j.workId && x.workId === j.workId) || (j.chapterId && x.chapterId === j.chapterId))
+      )
+        list.push(j);
+      delete live[key];
+      changed = true;
+    }
+    for (const ch of G.chapters) {
+      const p = ch.generationPending;
+      if (ch.kind !== 'event' || !p) continue;
+      const ev = G.events.find(e => e.chapterId === ch.id);
+      let j = list.find(x => x.chapterId === ch.id);
+      if (!j && p.workId) j = list.find(x => !x.chapterId && x.workId === p.workId);
+      if (!j && ev?.seasonBuild != null) {
+        const matches = list.filter(x => !x.chapterId && x.seasonBuild === ev.seasonBuild && !x.replaceId);
+        if (matches.length === 1 && G.events.filter(e => e.seasonBuild === ev.seasonBuild).length === 1) j = matches[0];
+      }
+      if (!j) {
+        j = { dir: p.dir, len: p.len, status: 'failed' };
+        list.push(j);
+        changed = true;
+      }
+      if (!j.workId || !j.chapterId || !p.workId || (!j.eventId && ev)) {
+        j.workId ||= p.workId || uid();
+        p.workId = j.workId;
+        j.chapterId = ch.id;
+        j.eventId ||= ev?.id || ch.eventId;
+        j.bannerId ||= ev?.bannerId;
+        j.seasonBuild ??= ev?.seasonBuild;
+        changed = true;
+      }
+    }
+    for (const j of list) {
+      if (!j.workId) {
+        j.workId = uid();
+        changed = true;
+      }
+      if (j.status === 'running' && !EVENT_STORY_ACTIVE.has(G)) {
+        const banner = G.banners.find(b => b.id === j.pickupBannerId && !b.eventId);
+        if (banner) banner.storyFail = true;
+        j.status = 'failed';
+        j.error = '앱이 종료되어 이벤트 집필이 중단됐어요.';
+        changed = true;
+      }
+      if (
+        !j.detached &&
+        !j.pickupBannerId &&
+        !j.replaceId &&
+        j.seasonBuild == null &&
+        /픽업 (기념 이벤트 )?스토리/.test(j.dir)
+      ) {
+        const matches = G.banners.filter(b => {
+          const c = charById(b.pickup?.[0]);
+          return (
+            c &&
+            typeof b.storyFail === 'boolean' &&
+            !b.eventId &&
+            b.id !== j.bannerId &&
+            (j.cast?.[0] === c.name || j.dir.includes('「' + c.name + '」'))
+          );
+        });
+        if (matches.length === 1) {
+          j.pickupBannerId = matches[0].id;
+          j.pickupId = matches[0].pickup[0];
+          changed = true;
+        }
+      }
+    }
+    if (changed) mark('prog');
+    return list;
+  }
+  function checkTarget(game, j) {
+    if (j.replaceId || j.oldId) {
+      const old = game.events.find(e => e.id === j.replaceId && e.chapterId === j.oldId),
+        original = game.chapters.find(c => c.id === j.oldId && c.kind === 'event' && !c.generationPending);
+      const signature =
+        old &&
+        original &&
+        JSON.stringify([old.bannerId, old.title, old.gift, old.pickupFor, original.title, smFingerprint(original)]);
+      if (
+        !old ||
+        !original ||
+        (j.original && j.original !== signature) ||
+        game.events.some(e => e !== old && e.chapterId === j.oldId) ||
+        (old.bannerId && old.bannerId === j.bannerId) ||
+        j.chapterId === j.oldId ||
+        old.id === j.eventId
+      )
+        throw Error('기존 이벤트가 변경됐어요. 작업 관리에서 별도 이벤트로 분리해 주세요.');
+      j.original ||= signature;
+    }
+    if (j.pickupBannerId) {
+      const b = game.banners.find(x => x.id === j.pickupBannerId);
+      if (
+        !b ||
+        b.pickup?.[0] !== j.pickupId ||
+        (b.eventId && b.eventId !== j.eventId) ||
+        !game.chars.some(c => c.id === j.pickupId)
+      )
+        throw Error('원래 픽업 배너가 변경됐어요. 작업 관리에서 별도 이벤트로 분리해 주세요.');
+    }
+  }
+  function parent(j) {
+    checkTarget(G, j);
+    if (!j.chapterId) return;
+    const ch = G.chapters.find(c => c.kind === 'event' && c.id === j.chapterId);
+    if (!ch || (ch.generationPending && ch.generationPending.workId !== j.workId))
+      throw Error('저장한 이벤트 장을 확인할 수 없어요.');
+    const all = G.events.filter(e => e.chapterId === ch.id);
+    let ev = all[0];
+    const id = j.eventId || ch.eventId || ev?.id || 'ev' + uid();
+    if (
+      all.length > 1 ||
+      (ev && ev.id !== id) ||
+      (ch.eventId && ch.eventId !== id) ||
+      G.events.some(e => e !== ev && e.id === id) ||
+      (j.seasonBuild != null && ev?.seasonBuild != null && j.seasonBuild !== ev.seasonBuild)
+    )
+      throw Error('이벤트 연결이 달라졌어요. 저장 내용을 확인해 주세요.');
+    if (!ev) {
+      if (!ch.generationPending) throw Error('공개된 이벤트 원본이 없어요.');
+      const banner = G.banners.find(b => b.eventId === id);
+      ev = {
+        id,
+        chapterId: ch.id,
+        title: ch.title,
+        desc: ch.logline || '',
+        storyType: ch.storyType,
+        token: '이벤트 토큰',
+        shop: [],
+        bannerId: banner?.id,
+        gift: ch.generationPending.newc?.[0] || '',
+        active: false
+      };
+      ev.shop = defaultShop(ev);
+      G.events.push(ev);
+    }
+    j.eventId = ch.eventId = id;
+    ev.seasonBuild ??= j.seasonBuild;
+    if (j.bannerId && ev.bannerId !== j.bannerId) throw Error('이벤트 배너가 바뀌었어요.');
+    j.bannerId = ev.bannerId;
+    return ch;
+  }
+  function apply(game, j, at) {
+    checkTarget(game, j);
+    const ch = game.chapters.find(c => c.id === j.chapterId && c.kind === 'event');
+    const ev = game.events.find(e => e.id === j.eventId && e.chapterId === j.chapterId);
+    if (
+      !ev ||
+      !ch ||
+      ev.bannerId !== j.bannerId ||
+      ch.eventId !== ev.id ||
+      !ch.stages?.length ||
+      ch.stages.some(s => !StoryScenario.validScript(s, s))
+    )
+      throw Error('이벤트 연결 또는 대본이 완전하지 않아요.');
+    const banner = game.banners.find(b => b.id === ev.bannerId);
+    if (banner && banner.eventId && banner.eventId !== ev.id) throw Error('다른 이벤트의 배너예요.');
+    const p = ch.generationPending;
+    if (p && p.workId !== j.workId) throw Error('작업이 변경됐어요.');
+    for (const c of game.chars) if (p?.newc?.includes(c.id)) delete c.draft;
+    delete ch.generationPending;
+    commitEventFacts(ch, game, at);
+    const result = { ev };
+    if (j.replaceId) storyReplaceEvent(result, j, game);
+    else if (j.pickupBannerId) {
+      const b = game.banners.find(x => x.id === j.pickupBannerId),
+        c = game.chars.find(x => x.id === j.pickupId);
+      if (banner && banner !== b && banner.eventId === ev.id) game.banners = game.banners.filter(x => x !== banner);
+      Object.assign(ev, { bannerId: b.id, pickupFor: c.id, keepBanner: j.keepBanner !== false, active: true });
+      b.eventId = ev.id;
+      b.storyFail = false;
+      b.desc =
+        (b.pin
+          ? b.name
+          : c.collab
+            ? '「' + c.collab + '」 콜라보! ' + c.name + ' 등장'
+            : c.alt
+              ? '이격! ' + c.name + ' 등장'
+              : '신규 ' + RL[c.rarity] + ' ' + c.name + ' 등장') +
+        ' · 픽업 스토리 「' +
+        ev.title +
+        '」';
+      if (ev.bg && !b.bg) b.bg = ev.bg;
+      game.prog.curBanner = b.id;
+    } else {
+      ev.active = j.seasonBuild == null || game.prog.live.season?.start === j.seasonBuild;
+      if (banner) banner.active = ev.active;
+    }
+    game.prog.live.storyJobs = game.prog.live.storyJobs.filter(x => x.workId !== j.workId);
+    game.prog.savedAt = at;
+    return result.ev;
+  }
+  async function commit(j) {
+    const game = G,
+      project = PJ().active,
+      key = LKEY;
+    const check = () => {
+      if (
+        G !== game ||
+        PJ().active !== project ||
+        key !== LKEY ||
+        window.__NOFLUSH ||
+        NEW_GAME_SOURCE ||
+        !game.prog.live.storyJobs.includes(j)
+      )
+        throw Error('저장 대상이 변경됐어요.');
+    };
+    await flush();
+    const run = async () => {
+      check();
+      storyCheckStop();
+      const copy = clone(game),
+        at = Date.now();
+      apply(copy, j, at);
+      await appStorage.commitRecords({ [key]: JSON.stringify(copy) });
+      check();
+      const ev = apply(game, j, at);
+      markAll();
+      return ev;
+    };
+    saveTail = saveTail.catch(() => {}).then(run);
+    return saveTail;
+  }
+
+  function events() {
+    const live = P().live,
+      s = live.eventSeasonBuild;
+    const current = s && s.start === live.season?.start && live.season.type === 'event';
+    const rows = jobs().map(j => ({
+      j,
+      ch: G.chapters.find(c => c.id === j.chapterId),
+      id: current && s.start === j.seasonBuild ? 'event-season' : 'event'
+    }));
+    if (current && !rows.some(x => x.id === 'event-season') && ['running', 'failed'].includes(s.status))
+      rows.push({ j: s, id: 'event-season' });
+    return rows;
+  }
+  function title(j) {
+    return j.pickupBannerId
+      ? '픽업 스토리'
+      : j.replaceId
+        ? '이벤트 재작성'
+        : j.seasonBuild != null || j.start != null
+          ? '시즌 이벤트'
+          : '이벤트 스토리';
+  }
+  function entries() {
+    mainRecoverInterrupted();
+    const rows = events();
+    for (const ch of G.chapters.filter(c => c.generationPending && c.kind === 'main'))
+      rows.push({ ch, j: ch.generationPending, id: ch.seasonJob || '', main: true });
+    const m = mainManualState();
+    if (m?.status === 'failed' && !rows.some(r => r.ch?.id && r.ch.id === m.chapterId))
+      rows.push({ j: m, id: 'manual', main: true });
+    for (const { id, j } of mainJobQueue())
+      if (j.status === 'failed' && !rows.some(r => r.id === id)) rows.push({ id, j, main: true });
+    for (const row of rows)
+      if (row.main && !row.j.workId) {
+        row.j.workId = uid();
+        mark('prog');
+      }
+    return rows.map(row => ({ ...row, key: row.j.workId || row.id }));
+  }
+  function busy(ch) {
+    return mainPendingBusy(ch) || EVENT_STORY_ACTIVE.has(G) || SEASON_EVENT_ACTIVE.has(G) || STORY_RETRY_ACTIVE.has(G);
+  }
+  function panel() {
+    if (subLocked()) return '';
+    const rows = entries();
+    if (!rows.length) return '';
+    return (
+      '<details class="panel" id="story-work"><summary>스토리 작업 관리 · ' +
+      rows.length +
+      '건</summary>' +
+      rows
+        .map(({ ch, j, id, key, main }) => {
+          const stages = ch?.stages || [],
+            bad = stages.findIndex(s => !storyScriptReady(s));
+          const next =
+            bad < 0
+              ? ''
+              : bad + 1 + '번 ' + (stages[bad].title || '') + ' · ' + (stages[bad].pre ? '대본·CG 재검사' : '미작성');
+          const action = (op, label) =>
+            `<button class="btn sm ghost" data-act="storywork" data-op="${op}" data-work="${esc(key)}" ${busy(ch) ? 'disabled' : ''}>${label}</button>`;
+          const plan = !ch && !j.chapterId && j.workId;
+          return `<section><h4>${esc(ch?.title || (main ? '메인 스토리' : title(j)))}</h4><p>${esc(storyCheckpointLabel(ch, j))} · ${esc(String(key).slice(-8))}</p><p role="status">${esc(next)} ${esc(j.error || ch?.generationPending?.error || j.message || '')}</p><div class="row" style="flex-wrap:wrap">${action('resume', bad < 0 ? '이어서 만들기' : '미완성 장면부터 복구')}${plan ? action('restart', '기획부터 다시') : ''}${j.replaceId || j.pickupBannerId ? action('detach', '별도 이벤트로 분리') : ''}${(plan && !id.startsWith('main:') && id !== 'event-season') || (main && ch && !id) || (!main && j.chapterId && !ch) ? action('discard', '작업 폐기') : ''}</div></section>`;
+        })
+        .join('') +
+      '</details>'
+    );
+  }
+  async function handle(key, op) {
+    const game = G,
+      project = PJ().active,
+      find = () => entries().find(x => x.key === key),
+      row = find();
+    if (!row || subLocked() || busy(row.ch)) return toast('작업 상태가 변경됐어요.');
+    const { j, id, ch, main } = row;
+    if (op === 'resume') return mainJobRetry(id, ch?.id, j.workId);
+    if (op === 'discard' && main && ch && !id) return mainDiscardPendingChapter(ch.id);
+    if (
+      !(await appConfirm(
+        op === 'detach'
+          ? '원본과 연결을 끊고 별도 이벤트로 이어 쓸까요?'
+          : op === 'restart'
+            ? '저장한 기획과 인물 초안을 지우고 다시 기획할까요?'
+            : '중단된 작업을 폐기할까요? 기존 공개 자료는 유지돼요.'
+      ))
+    )
+      return;
+    if (G !== game || PJ().active !== project || busy(ch) || subLocked() || find()?.j !== j || find()?.ch !== ch)
+      return;
+    if (op === 'detach' && !main && (j.replaceId || j.pickupBannerId)) {
+      for (const k of ['replaceId', 'oldId', 'pickupId', 'pickupBannerId']) delete j[k];
+      j.detached = true;
+      j.error = '별도 이벤트로 이어 쓸 수 있어요.';
+    } else if (op === 'restart' && !ch && !j.chapterId && j.workId) {
+      for (const k of ['plan', 'scenario', 'review', 'pickupDrafts', 'pickupCandidates', 'type', 'error']) delete j[k];
+    } else if (op === 'discard' && !ch && !id.startsWith('main:') && id !== 'event-season') {
+      if (main) {
+        delete P().live.manualMainDraft;
+        MAIN_CHAPTER_DRAFTS.delete(G);
+      } else P().live.storyJobs = jobs().filter(x => x !== j);
+    } else return;
+    mark('prog');
+    await flush();
+    if (G !== game || PJ().active !== project) return;
+    if (op === 'restart' && find()?.j === j) return mainJobRetry(id, '', j.workId);
+    if (tab === 'ops') render();
+  }
+  return { jobs, parent, commit, events, title, panel, handle };
+})();
 const STORY_RUNNING = new WeakSet();
 /* Nonblocking story progress and idempotent postprocessing checkpoints. */
 function storyMemoryProgress(step) {
@@ -105596,6 +106200,10 @@ async function storyFinish(ch, { step, newc = [], fastData, src } = {}) {
     check();
     if (GENERATION_TASK?.stop) GENERATION_TASK.committing = true;
     step('생성 결과를 저장하고 공개하는 중', 99);
+    if (ch.kind === 'event' && p.workId && StoryWork.jobs().some(j => j.workId === p.workId && j.chapterId === ch.id)) {
+      await save();
+      return { nb: f.assetCount || 0, nt: f.threadCount || 0 };
+    }
     const drafts = newc.filter(c => c.draft).map(c => [c, c.draft]);
     const banner = game.banners.find(b => b.chapterId === ch.id);
     const facts = ch.kind === 'event' ? ['eventFacts', 'ifStories'].map(key => [key, game.meta[key]?.[ch.id]]) : [];
@@ -105722,58 +106330,77 @@ function storyCheckpointLabel(ch, state) {
 const EVENT_STORY_ACTIVE = new WeakSet();
 async function storyEventRun(dir, n, mk, cast, t, len, lore, options = {}) {
   const game = G,
-    project = PJ().active,
-    live = P().live;
+    project = PJ().active;
   if (EVENT_STORY_ACTIVE.has(game)) throw Error('이미 이벤트를 집필하고 있어요.');
-  const season = options.seasonBuild;
-  const key = season == null ? 'eventStoryDraft' : 'seasonStoryDraft';
-  const saved = live[key];
-  const pending = game.chapters.find(
-    c =>
-      c.kind === 'event' &&
-      c.generationPending &&
-      (options.resumeId
-        ? c.id === options.resumeId
-        : game.events.find(e => e.chapterId === c.id)?.seasonBuild == season)
-  );
-  if (options.resumeId && !pending) throw Error('이미 완료했거나 삭제된 이벤트예요.');
-  if (season == null && !options.retry && (saved || pending))
-    throw Error('작전의 이벤트 스토리에서 중단된 작업을 먼저 이어서 만들어 주세요.');
-  const draft =
-    saved && saved.seasonBuild == season
-      ? saved
-      : { dir, n, mk, cast, len, lore, seasonBuild: season, replaceId: options.replaceId, oldId: options.oldId };
+  const list = StoryWork.jobs();
+  let draft = options.workId
+    ? list.find(x => x.workId === options.workId)
+    : options.resumeId
+      ? list.find(x => x.chapterId === options.resumeId)
+      : options.pickupBannerId
+        ? list.find(x => x.pickupBannerId === options.pickupBannerId)
+        : options.replaceId
+          ? list.find(x => x.replaceId === options.replaceId && x.oldId === options.oldId)
+          : options.seasonBuild != null
+            ? list.find(x => x.seasonBuild === options.seasonBuild)
+            : null;
+  if (!draft) {
+    if (options.retry || options.resumeId || options.workId) throw Error('이미 완료했거나 삭제된 작업이에요.');
+    draft = {
+      dir,
+      n,
+      mk,
+      cast,
+      len,
+      lore,
+      workId: uid(),
+      seasonBuild: options.seasonBuild,
+      replaceId: options.replaceId,
+      oldId: options.oldId,
+      pickupBannerId: options.pickupBannerId,
+      pickupId: options.pickupId,
+      keepBanner: options.keepBanner
+    };
+    list.push(draft);
+  }
   const check = () => {
-    if (game !== G || project !== PJ().active) throw Error('생성 대상 게임이 바뀌었어요.');
+    if (game !== G || project !== PJ().active || !P().live.storyJobs.includes(draft))
+      throw Error('생성 대상이 변경됐어요.');
   };
   EVENT_STORY_ACTIVE.add(game);
-  live[key] = draft;
   try {
+    const ch = StoryWork.parent(draft);
     draft.status = 'running';
     delete draft.error;
     mark('prog');
     await flush();
     check();
     storyCheckStop();
-    const already = draft.chapterId && game.chapters.find(c => c.id === draft.chapterId && !c.generationPending);
-    const result = already
-      ? { ev: game.events.find(e => e.chapterId === already.id), ncs: [], nb: 0, npcs: [] }
-      : await aiEventGen0(draft.dir, draft.n, draft.mk, draft.cast, t, draft.len, draft.lore, {
-          ...options,
-          draft,
-          resumeId: pending?.id
-        });
+    const result =
+      ch && !ch.generationPending
+        ? { ev: game.events.find(e => e.id === draft.eventId), ncs: [], nb: 0, npcs: [] }
+        : await aiEventGen0(draft.dir || '', draft.n, !!draft.mk, draft.cast || [], t, draft.len, draft.lore, {
+            draft,
+            seasonBuild: draft.seasonBuild,
+            resumeId: ch?.id
+          });
     check();
-    if (!result?.ev) throw Error('이벤트 구성 결과가 비어 있어요.');
-    if (draft.replaceId) storyReplaceEvent(result, draft);
-    delete live[key];
-    mark('prog');
-    await flush();
+    if (!result?.ev || result.ev.id !== draft.eventId || result.ev.chapterId !== draft.chapterId)
+      throw Error('이벤트 구성 결과를 확인할 수 없어요.');
+    result.ev = await StoryWork.commit(draft);
+    if (result.ncs?.length)
+      try {
+        await worldFactionSync(game);
+      } catch {
+        toast('이벤트는 저장했지만 세력 정보를 갱신하지 못했어요.');
+      }
     return result;
   } catch (e) {
-    if (game === G && project === PJ().active) {
+    if (game === G && project === PJ().active && P().live.storyJobs.includes(draft)) {
       draft.status = 'failed';
       draft.error = storyFailure(e);
+      const b = game.banners.find(x => x.id === draft.pickupBannerId);
+      if (b && !b.eventId) b.storyFail = true;
       mark('prog');
       await flush();
     }
@@ -105784,51 +106411,33 @@ async function storyEventRun(dir, n, mk, cast, t, len, lore, options = {}) {
 }
 function storyEventCards() {
   mainRecoverInterrupted();
-  const live = P().live,
-    season = live.eventSeasonBuild;
-  const cards = [],
-    seen = new Set();
-  function add(ch, draft, isSeason) {
-    const p = ch?.generationPending;
-    const active =
-      EVENT_STORY_ACTIVE.has(G) || (isSeason && SEASON_EVENT_ACTIVE.has(G)) || (!!ch && STORY_RUNNING.has(ch));
-    const id = isSeason ? 'event-season' : 'event';
-    const message = active ? p?.message || '생성 중' : p?.error || draft?.error || '이벤트 생성이 중단됐어요.';
-    cards.push(
-      `<section class="panel story-retry"><b>${esc(ch?.title || '이벤트 스토리')}</b><p>${esc(storyCheckpointLabel(ch, draft))}</p><p>${esc(message)}</p><button class="btn" data-act="storyretry" data-job="${id}" data-ch="${esc(ch?.id || '')}" ${active ? 'disabled' : ''}>${active ? '스토리 생성 중' : '스토리 생성 재시도'}</button></section>`
-    );
-    seen.add(id);
-  }
-  for (const ch of G.chapters.filter(c => c.kind === 'event' && c.generationPending)) {
-    const ev = G.events.find(e => e.chapterId === ch.id);
-    const seasonal = season && season.start === ev?.seasonBuild && live.season?.start === season.start;
-    add(ch, seasonal ? live.seasonStoryDraft : live.eventStoryDraft, seasonal);
-  }
-  if (!seen.has('event') && live.eventStoryDraft) add(null, live.eventStoryDraft, false);
-  if (
-    !seen.has('event-season') &&
-    season &&
-    season.start === live.season?.start &&
-    ['failed', 'running'].includes(season.status)
-  )
-    add(null, live.seasonStoryDraft || season, true);
-  return cards.join('');
+  return StoryWork.events()
+    .map(({ j, ch, id }) => {
+      const active = EVENT_STORY_ACTIVE.has(G) || SEASON_EVENT_ACTIVE.has(G) || (!!ch && STORY_RUNNING.has(ch));
+      const message = active
+        ? ch?.generationPending?.message || '생성 중'
+        : j.error || ch?.generationPending?.error || '이벤트 생성이 중단됐어요.';
+      return `<section class="panel story-retry"><b>${esc(ch?.title || StoryWork.title(j))}</b><p>${esc(storyCheckpointLabel(ch, j))}</p><p role="status">${esc(message)}</p><button class="btn" data-act="storyretry" data-job="${id}" data-work="${esc(j.workId || '')}" data-ch="${esc(ch?.id || '')}" ${active ? 'disabled' : ''}>${active ? '스토리 생성 중' : '스토리 생성 재시도'}</button></section>`;
+    })
+    .join('');
 }
-async function storyEventRetry(id, chId) {
-  const live = P().live;
-  if (id === 'event-season') {
-    const j = live.eventSeasonBuild;
-    if (!j || j.start !== live.season?.start || j.status === 'done') return;
-    if (!SAMPLE) return toast('먼저 설정에서 글 AI를 연결해 주세요.');
+async function storyEventRetry(id, chId, workId) {
+  const row = StoryWork.events().find(x =>
+    workId ? x.j.workId === workId : chId ? x.ch?.id === chId : x.id === id && !x.ch
+  );
+  if (!row || (chId && row.ch?.id !== chId)) return toast('작업이 변경됐어요. 목록을 다시 확인해 주세요.');
+  if (EVENT_STORY_ACTIVE.has(G) || SEASON_EVENT_ACTIVE.has(G)) return toast('다른 이벤트를 집필 중이에요.');
+  if (!SAMPLE) return toast('먼저 설정에서 글 AI를 연결해 주세요.');
+  if (row.id === 'event-season') {
+    const j = P().live.eventSeasonBuild;
     j.paused = false;
     j.at = 0;
     const notes = [];
-    await seasonEnsureEvent(notes);
-    if (notes.length) toast(notes.join('\\n'));
+    await seasonEnsureEvent(notes, row.j.workId);
+    if (notes.length) toast(notes.join('\n'));
     return;
   }
-  if (!chId && !live.eventStoryDraft) return;
-  const result = await aiEventGen('', 10, false, [], null, undefined, undefined, { retry: true, resumeId: chId });
+  const result = await aiEventGen('', 10, false, [], null, undefined, undefined, { retry: true, workId: row.j.workId });
   toast('이벤트 「' + result.ev.title + '」 작성 완료');
 }
 /* Generated from the v0.3 tag data. See docs/PROMPT-TAG-SOURCES.md. */
@@ -114060,9 +114669,9 @@ function saveCharacterReleaseHistory() {
 }
 
 /* Deleted definitions keep their existing media keys and travel with full backups. */
-function archiveWorldCharacter(c) {
+function archiveWorldCharacter(c, game = G) {
   if (!c) return;
-  const archive = G.meta.characterArchive || (G.meta.characterArchive = []);
+  const archive = game.meta.characterArchive || (game.meta.characterArchive = []);
   const item = { id: c.id, character: clone(c), archivedAt: Date.now() },
     index = archive.findIndex(x => x.id === c.id);
   if (index < 0) archive.push(item);

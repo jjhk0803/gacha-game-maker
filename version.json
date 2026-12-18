@@ -1,16 +1,14 @@
 {
-  "build": "2026.12.17.6",
-  "notes": [
-    "스토리 제작중 발생할 수 있는 버그 수정"
-  ],
+  "build": "2026.12.18.3",
+  "notes": [],
   "notice": null,
   "html": "www/index.html",
-  "sha256": "740b5464670e31943aaf646f89d67f7d0c8948ea8b8e034502b561f7a33e1ce3",
+  "sha256": "59cf65ff8801b019af60bdd31c3eba95a37eabca1533f3c10ca16843ab19d19a",
   "apk": {
     "url": "https://github.com/jjhk0803/gacha-game-maker/releases/latest",
-    "build": "2026.12.17.6",
+    "build": "2026.12.18.3",
     "minShell": "2026.11.13.3"
   },
   "feedback": "",
-  "at": "2026-12-17T13:45:10.597724Z"
+  "at": "2026-12-18T06:26:17.446175Z"
 }

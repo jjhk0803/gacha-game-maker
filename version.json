@@ -1,14 +1,17 @@
 {
-  "build": "2026.12.18.3",
-  "notes": [],
+  "build": "2026.12.18.6",
+  "notes": [
+    "픽업 연출 변경",
+    "버그수정"
+  ],
   "notice": null,
   "html": "www/index.html",
-  "sha256": "59cf65ff8801b019af60bdd31c3eba95a37eabca1533f3c10ca16843ab19d19a",
+  "sha256": "d19eda5201f98a8d96b91f97a2a048c064931e3796e1323cf541424f9378a475",
   "apk": {
     "url": "https://github.com/jjhk0803/gacha-game-maker/releases/latest",
-    "build": "2026.12.18.3",
+    "build": "2026.12.18.6",
     "minShell": "2026.11.13.3"
   },
   "feedback": "",
-  "at": "2026-12-18T06:26:17.446175Z"
+  "at": "2026-12-18T13:12:35.136670Z"
 }
